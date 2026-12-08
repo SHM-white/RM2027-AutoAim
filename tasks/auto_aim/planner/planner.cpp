@@ -19,6 +19,7 @@ Planner::Planner(const std::string & config_path, bool collect_trace)
   yaw_offset_ = tools::read<double>(yaml, "yaw_offset") / 57.3;
   pitch_offset_ = tools::read<double>(yaml, "pitch_offset") / 57.3;
   fire_thresh_ = tools::read<double>(yaml, "fire_thresh");
+  auto_fire_ = yaml["auto_fire"] ? yaml["auto_fire"].as<bool>() : true;
   decision_speed_ = tools::read<double>(yaml, "decision_speed");
   high_speed_delay_time_ = tools::read<double>(yaml, "high_speed_delay_time");
   low_speed_delay_time_ = tools::read<double>(yaml, "low_speed_delay_time");
@@ -98,6 +99,7 @@ Plan Planner::plan(Target target, double bullet_speed)
 
   auto shoot_offset_ = 2;
   plan.fire =
+    auto_fire_ &&
     std::hypot(
       traj(0, HALF_HORIZON + shoot_offset_) - yaw_solver_->work->x(0, HALF_HORIZON + shoot_offset_),
       traj(2, HALF_HORIZON + shoot_offset_) -
