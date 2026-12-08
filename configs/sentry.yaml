@@ -75,7 +75,7 @@ low_speed_delay_time: 0.3 # s
 first_tolerance: 3 # degree
 second_tolerance: 2 # degree
 judge_distance: 2 # m
-auto_fire: true
+auto_fire: false
 
 #####-----相机参数-----#####
 camera_name: "hikrobot"
@@ -107,10 +107,10 @@ pitch_kd: 0
 # MPC 弹速反馈无效时读取此值，m/s；沿用原规划器的 22 m/s。
 default_bullet_speed: 15.0
 fire_thresh: 0.0035
-max_yaw_acc: 20
+max_yaw_acc: 30
 Q_yaw: [9e6, 0]
 R_yaw: [1]
-max_pitch_acc: 20
+max_pitch_acc: 30
 Q_pitch: [9e6, 0]
 R_pitch: [1]
 
