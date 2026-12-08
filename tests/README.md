@@ -22,6 +22,7 @@ cmake --build --preset default --target gimbal_test
 | `planning/` | `planner_test_offline` | 合成目标的 MPC 规划，不连接云台 |
 | `planning/` | `planner_test` | 合成目标的实车 MPC 跟随 |
 | `planning/` | `gimbal_mpc_response_test` | 可调圆角矩形/单轴参考、TinyMPC 跟随、实机响应波形与 CSV，不依赖 PlotJuggler |
+| `planning/` | `spinning_target_mpc_test` | 模拟小陀螺（3/4 装甲板、长短轴、高低差、变速、横移、弹道提前）轨迹生成、TinyMPC 跟随、俯视动画与波形统计 |
 | `ros2/` | `topic_loop_test` | 自定义消息发布/订阅链路 |
 | `ros2/` | `cmd_vel_publisher_test` | 导航速度话题发布 |
 | `ros2/` | `cmd_vel_subscriber_test` | 导航速度话题接收 |

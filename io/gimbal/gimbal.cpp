@@ -11,14 +11,30 @@
 #include "tools/plotter.hpp"
 #endif
 
+namespace
+{
+std::string resolve_com_port(const std::string & config_path, const std::string & com_port_override)
+{
+  if (!com_port_override.empty()) return com_port_override;
+  return tools::read<std::string>(tools::load(config_path), "com_port");
+}
+}  // namespace
+
 namespace io
 {
 Gimbal::Gimbal(const std::string & config_path)
-: Gimbal(config_path, nullptr, nullptr, nullptr)
+: Gimbal(config_path, nullptr, nullptr, nullptr, {})
 {}
 
-Gimbal::Gimbal(const std::string & config_path, AfterSendGimbalData after_send_gimbal_data, RefereeCallback referee_callback, NavRefereeCallback nav_referee_callback)
-: serial_(tools::read<std::string>(tools::load(config_path), "com_port"), 115200, 80, "Gimbal"),
+Gimbal::Gimbal(const std::string & config_path, const std::string & com_port_override)
+: Gimbal(config_path, nullptr, nullptr, nullptr, com_port_override)
+{}
+
+Gimbal::Gimbal(
+  const std::string & config_path, AfterSendGimbalData after_send_gimbal_data,
+  RefereeCallback referee_callback, NavRefereeCallback nav_referee_callback,
+  const std::string & com_port_override)
+: serial_(resolve_com_port(config_path, com_port_override), 115200, 80, "Gimbal"),
   after_send_gimbal_data_(std::move(after_send_gimbal_data)), referee_callback_(std::move(referee_callback)), nav_referee_callback_(std::move(nav_referee_callback))
 {
   // Start even when the USB cable is absent; read_thread retries it.

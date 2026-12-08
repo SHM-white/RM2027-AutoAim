@@ -58,7 +58,11 @@ public:
   using AfterSendGimbalData = std::function<void(void)>;
 
   Gimbal(const std::string & config_path);
-  Gimbal(const std::string & config_path, AfterSendGimbalData after_send_gimbal_data, RefereeCallback referee_callback, NavRefereeCallback nav_referee_callback);
+  Gimbal(const std::string & config_path, const std::string & com_port_override);
+  Gimbal(
+    const std::string & config_path, AfterSendGimbalData after_send_gimbal_data,
+    RefereeCallback referee_callback, NavRefereeCallback nav_referee_callback,
+    const std::string & com_port_override = {});
 
   ~Gimbal();
 
