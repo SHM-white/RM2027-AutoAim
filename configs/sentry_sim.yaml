@@ -123,3 +123,20 @@ R_pitch: [1]
 model: "assets/yolo11_buff_int8.xml"
 fire_gap_time: 0.700
 predict_time: 0.120
+
+#####-----OmniScope 遥测/网页调试-----#####
+remote_logger:
+  sender_name: "sentry_sim"
+  control_port: 15000
+  beacon_port: 15999
+  enable_remote: true
+  enable_local: false
+  log_dir: "logs"
+  var_buffer_size: 1024
+  img_buffer_size: 10
+  img_width: 640
+  img_quality: 60
+  heartbeat_interval_ms: 500
+  app: "normal"
+  beacon_interval_ms: 1000
+  head_timeout_ms: 2000

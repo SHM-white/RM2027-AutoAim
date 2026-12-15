@@ -112,6 +112,8 @@ endif()
 
 include_directories(${PROJECT_SOURCE_DIR} ${OpenCV_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIR})
 
+add_subdirectory(third_party/OmniScope/sdk EXCLUDE_FROM_ALL)
+
 add_subdirectory(tools)
 add_subdirectory(io)
 add_subdirectory(tasks/auto_aim)

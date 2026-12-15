@@ -26,6 +26,7 @@
 #include "tasks/auto_aim/yolo.hpp"
 #include "tools/exiter.hpp"
 #include "tools/logger.hpp"
+#include "tools/omni.hpp"
 #include "tools/recorder.hpp"
 #include "detection_timing_panel.hpp"
 
@@ -38,6 +39,7 @@ const std::string keys =
   "{enable-control | true                | 开启云台跟随，默认开启，始终不开火 }"
   "{detect-timing  | true                | 显示 detect 分段耗时及最近 60 帧统计 }"
   "{headless       | false               | 无头模式：不创建任何窗口，终端约每秒刷新一次帧率 }"
+  "{omniscope      | true                | 启用 OmniScope 局域网遥测/网页调试（曲线、3D、图像、日志） }"
   "{allow-unlit    | false               | 允许灯条未亮（extinguish）的装甲板参与跟踪、预测与瞄准 }"
   "{record         | false               | 保存视频与对应云台四元数到 records/（仅记录云台姿态有效的帧）}"
   "{record-fps     | 30                  | 录像帧率上限，同时作为保存视频的帧率 }";
@@ -52,6 +54,11 @@ const cv::Scalar tracked_color(90, 225, 100);
 const cv::Scalar feedback_color(255, 220, 80);
 const cv::Scalar reference_color(0, 220, 255);
 const cv::Scalar command_color(230, 80, 230);
+
+struct OmniGuard
+{
+  ~OmniGuard() { tools::omni::shutdown(); }
+};
 
 void text(cv::Mat & image, const std::string & value, int x, int y,
           const cv::Scalar & color = foreground, double scale = 0.52)
@@ -235,6 +242,7 @@ private:
       transmit(input, output);
       if (control_gimbal_ && output.control_status != last_control_status) {
         tools::logger()->info("[AutoAim GUI] {}", output.control_status);
+        tools::omni::log("INFO", "[AutoAim GUI] " + output.control_status);
         last_control_status = output.control_status;
       }
       {
@@ -471,6 +479,89 @@ void draw_directions(cv::Mat & canvas, const std::optional<Eigen::Quaterniond> &
   arrow(armor, tracked_color, "armor normal", 0.85);
   text(canvas, "Cyan RX | Magenta command | Green armor normal", 990, 963, muted, 0.48);
   text(canvas, control_status, 990, 986, command_color, 0.5);
+}
+
+void publish_omni_markers(const std::optional<auto_aim::Target> & target, const PlanView & view,
+                          bool pose_valid, const Eigen::Matrix3d & rotation)
+{
+  using omniscope::ColorRGBA;
+  using omniscope::Marker;
+  using omniscope::TransformStamped;
+  using omniscope::Vector3;
+  const ColorRGBA cyan{0.0f, 0.9f, 1.0f, 1.0f};
+  const ColorRGBA magenta{1.0f, 0.35f, 1.0f, 1.0f};
+  const ColorRGBA green{0.35f, 0.92f, 0.45f, 1.0f};
+  const ColorRGBA yellow{1.0f, 0.82f, 0.25f, 1.0f};
+  const ColorRGBA orange{1.0f, 0.65f, 0.2f, 1.0f};
+  std::vector<Marker> markers;
+
+  if (pose_valid) {
+    const Eigen::Vector3d dir = rotation * Eigen::Vector3d::UnitX();
+    Marker arrow = Marker::make_arrow(
+      {0.0f, 0.0f, 0.0f}, {1.2f * static_cast<float>(dir.x()), 1.2f * static_cast<float>(dir.y()),
+        1.2f * static_cast<float>(dir.z())}, cyan, 0.025f, 0.06f);
+    arrow.set_ns("gimbal").set_id(0).set_frame("world").set_lifetime(0.4f);
+    markers.push_back(arrow);
+  }
+
+  if (view.plan.control && view.trace) {
+    const auto & trace = *view.trace;
+    const Eigen::Vector3d command_dir =
+      from_ypr(view.plan.yaw, view.plan.pitch) * Eigen::Vector3d::UnitX();
+    Marker arrow = Marker::make_arrow(
+      {0.0f, 0.0f, 0.0f}, {1.2f * static_cast<float>(command_dir.x()),
+        1.2f * static_cast<float>(command_dir.y()), 1.2f * static_cast<float>(command_dir.z())},
+      magenta, 0.025f, 0.06f);
+    arrow.set_ns("gimbal").set_id(1).set_frame("world").set_lifetime(0.4f);
+    markers.push_back(arrow);
+
+    const double distance = std::max(0.2, trace.aim_xyza[auto_aim::HALF_HORIZON].head<3>().norm());
+    std::vector<Vector3> reference_points, command_points;
+    reference_points.reserve(auto_aim::HORIZON - auto_aim::HALF_HORIZON);
+    command_points.reserve(auto_aim::HORIZON - auto_aim::HALF_HORIZON);
+    for (int i = auto_aim::HALF_HORIZON; i < auto_aim::HORIZON; ++i) {
+      const Eigen::Vector3d p = trace.aim_xyza[i].head<3>();
+      reference_points.push_back(
+        {static_cast<float>(p.x()), static_cast<float>(p.y()), static_cast<float>(p.z())});
+      const Eigen::Vector3d c =
+        from_ypr(trace.solution(0, i), trace.solution(2, i)) * Eigen::Vector3d::UnitX() * distance;
+      command_points.push_back(
+        {static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z())});
+    }
+    Marker reference = Marker::make_line_strip(reference_points, yellow, 0.02f);
+    reference.set_ns("mpc_reference").set_id(0).set_frame("world").set_lifetime(0.4f);
+    markers.push_back(std::move(reference));
+    Marker command = Marker::make_line_strip(command_points, magenta, 0.03f);
+    command.set_ns("mpc_command").set_id(0).set_frame("world").set_lifetime(0.4f);
+    markers.push_back(std::move(command));
+  }
+
+  if (pose_valid && target) {
+    const auto armors = target->armor_xyza_list();
+    for (std::size_t i = 0; i < armors.size(); ++i) {
+      const auto & p = armors[i];
+      Marker sphere = Marker::make_sphere(
+        {static_cast<float>(p.x()), static_cast<float>(p.y()), static_cast<float>(p.z())}, 0.055f,
+        green);
+      sphere.set_ns("target_armor").set_id(static_cast<int32_t>(i)).set_frame("world").set_lifetime(
+        0.3f);
+      markers.push_back(sphere);
+    }
+    const auto state = target->ekf_x();
+    if (state.size() >= 8 && state.allFinite()) {
+      Marker center = Marker::make_sphere(
+        {static_cast<float>(state[0]), static_cast<float>(state[2]), static_cast<float>(state[4])},
+        0.035f, orange);
+      center.set_ns("target").set_id(0).set_frame("world").set_lifetime(0.3f);
+      markers.push_back(center);
+    }
+  }
+
+  tools::omni::markers(markers);
+  TransformStamped tf;
+  tf.parent = "world";
+  tf.child = "base_link";
+  tools::omni::tf(tf);
 }
 
 struct GuiSnapshot
@@ -757,6 +848,7 @@ private:
     draw_curve(canvas_, {495, 815, 475, 180}, snapshot.view, 2, "Pitch: REF / MPC / RX",
       raw_angles ? std::optional<double>((*raw_angles)[1]) : std::nullopt);
     draw_directions(canvas_, raw_direction, command_q, snapshot.armor_q, snapshot.view.control_status);
+    tools::omni::image(preview, "auto_aim_hud");
     timing_panel_.show();
     cv::imshow(window_, canvas_);
   }
@@ -804,12 +896,19 @@ private:
 };
 
 int run(const std::string & config_path, bool enable_control, bool detect_timing, bool headless,
-        bool allow_unlit, bool record, double record_fps)
+        bool omniscope, bool allow_unlit, bool record, double record_fps)
 {
   const auto yaml = YAML::LoadFile(config_path);
   const double default_speed = yaml["default_bullet_speed"].as<double>();
   if (!std::isfinite(default_speed) || default_speed < 10 || default_speed > 25)
     throw std::runtime_error("default_bullet_speed must be within 10..25 m/s for this MPC planner");
+  OmniGuard omni_guard;
+  const bool omni_enabled = omniscope && tools::omni::init(config_path, "auto_aim_mpc");
+  if (omni_enabled) {
+    tools::omni::log("INFO", "auto_aim_debug_mpc started");
+    tools::omni::log("INFO", enable_control ? "control: FOLLOW / FIRE OFF" : "control: RX ONLY");
+    tools::omni::log("INFO", headless ? "local GUI: headless" : "local GUI: enabled");
+  }
   tools::Exiter exiter;
   // Only the opt-in planning worker can send; no IMU forwarding or navigation callbacks.
   io::Gimbal gimbal(config_path);
@@ -847,6 +946,8 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   bool had_pose = false;
   std::string exit_reason = "SIGINT / Ctrl+C";
   auto previous_frame = Clock::now();
+  auto last_omni_markers = Clock::time_point{};
+  std::string last_omni_tracker_state;
 
   while (!exiter.exit() && (!gui || !gui->should_exit())) {
     camera.read(image, image_time);
@@ -887,43 +988,120 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     worker.submit(target, image_time, pose_valid, tracker_state == "tracking", speed,
       feedback ? feedback->generation : 0);
     const auto tracking_finish = Clock::now();
+    const auto snapshot_time = Clock::now();
+    const double frame_seconds = std::chrono::duration<double>(snapshot_time - previous_frame).count();
+    previous_frame = snapshot_time;
+    const double inst_fps = frame_seconds > 0 ? 1 / frame_seconds : 0;
+    const double detection_ms =
+      std::chrono::duration<double, std::milli>(tracking_start - detection_start).count();
+    const double tracker_ms =
+      std::chrono::duration<double, std::milli>(tracking_finish - tracking_start).count();
+    const double read_age = std::chrono::duration<double, std::milli>(frame_read - image_time).count();
+    const double image_age =
+      std::chrono::duration<double, std::milli>(snapshot_time - image_time).count();
+
+    std::optional<PlanView> view;
+    if (!headless || omni_enabled) {
+      view = worker.view();
+      if (!pose_valid || !target || view->source_time == Clock::time_point{} ||
+          snapshot_time - view->source_time > 250ms) {
+        view->plan = {};
+        view->trace.reset();
+        view->status = !pose_valid ? "No image-matched pose: planning paused" :
+          (!target ? "No tracked target" : "Waiting for a fresh MPC result");
+      }
+    }
+
+    if (omni_enabled) {
+      nlohmann::json data;
+      data["fps"] = inst_fps;
+      data["detect_ms"] = detection_ms;
+      data["tracker_ms"] = tracker_ms;
+      data["read_age_ms"] = read_age;
+      data["image_age_ms"] = image_age;
+      data["bullet_speed"] = speed;
+      data["board_bullet_speed"] = board_speed;
+      data["use_default_speed"] = use_default ? 1 : 0;
+      data["pose_valid"] = pose_valid ? 1 : 0;
+      if (feedback) {
+        data["feedback_age_ms"] =
+          std::chrono::duration<double, std::milli>(snapshot_time - feedback->received).count();
+        data["gimbal_yaw_deg"] = feedback->state.yaw * degrees;
+        data["gimbal_pitch_deg"] = feedback->state.pitch * degrees;
+        data["gimbal_yaw_vel_deg_s"] = feedback->state.yaw_vel * degrees;
+        data["gimbal_pitch_vel_deg_s"] = feedback->state.pitch_vel * degrees;
+        data["bullet_count"] = feedback->state.bullet_count;
+      }
+      if (view && view->plan.control && view->trace) {
+        const auto & plan = view->plan;
+        data["cmd_yaw_deg"] = plan.yaw * degrees;
+        data["cmd_pitch_deg"] = plan.pitch * degrees;
+        data["cmd_yaw_vel_deg_s"] = plan.yaw_vel * degrees;
+        data["cmd_pitch_vel_deg_s"] = plan.pitch_vel * degrees;
+        data["cmd_yaw_acc_deg_s2"] = plan.yaw_acc * degrees;
+        data["cmd_pitch_acc_deg_s2"] = plan.pitch_acc * degrees;
+        data["planned_fire"] = plan.fire ? 1 : 0;
+        data["fly_time_s"] = view->trace->fly_time;
+        data["mpc_solve_ms"] = view->solve_ms;
+        data["mpc_source_age_ms"] =
+          std::chrono::duration<double, std::milli>(snapshot_time - view->source_time).count();
+        if (feedback) {
+          data["err_yaw_deg"] =
+            std::remainder(plan.yaw - feedback->state.yaw, 2 * CV_PI) * degrees;
+          data["err_pitch_deg"] =
+            std::remainder(plan.pitch - feedback->state.pitch, 2 * CV_PI) * degrees;
+        }
+      }
+      if (target) {
+        const auto state = target->ekf_x();
+        if (state.size() >= 8) {
+          data["target_x"] = state[0];
+          data["target_y"] = state[2];
+          data["target_z"] = state[4];
+          data["target_yaw_deg"] = state[6] * degrees;
+          data["target_spin_rad_s"] = state[7];
+        }
+      }
+      if (detect_timing) {
+        const auto & profile = yolo.timing();
+        if (profile.valid) {
+          data["detect_pre_ms"] = profile.preprocessing_ms();
+          data["detect_forward_ms"] = profile.ms(auto_aim::DetectStage::forward);
+          data["detect_post_ms"] = profile.postprocessing_ms();
+          data["detect_other_ms"] = profile.ms(auto_aim::DetectStage::other);
+          data["detect_total_ms"] = profile.total_ms;
+        }
+      }
+      tools::omni::plot(data);
+      tools::omni::image(image, "camera_feed");
+      if (snapshot_time - last_omni_markers >= 50ms) {
+        publish_omni_markers(target, view ? *view : PlanView{}, pose_valid,
+          solver.R_gimbal2world());
+        last_omni_markers = snapshot_time;
+      }
+      if (tracker_state != last_omni_tracker_state) {
+        tools::omni::log("INFO", fmt::format("tracker -> {}", tracker_state));
+        last_omni_tracker_state = tracker_state;
+      }
+    }
 
     if (headless) {
       ++fps_frames;
-      const auto fps_now = Clock::now();
-      const double elapsed = std::chrono::duration<double>(fps_now - fps_window_start).count();
+      const double elapsed = std::chrono::duration<double>(snapshot_time - fps_window_start).count();
       if (elapsed >= 1.0) {
-        const double detection_ms = std::chrono::duration<double, std::milli>(
-          tracking_start - detection_start).count();
-        const double tracker_ms = std::chrono::duration<double, std::milli>(
-          tracking_finish - tracking_start).count();
-        const double image_age = std::chrono::duration<double, std::milli>(
-          fps_now - image_time).count();
         tools::logger()->info("FPS {:.1f} | detect {:.1f} ms | track {:.1f} ms | image age {:.1f} ms",
           fps_frames / elapsed, detection_ms, tracker_ms, image_age);
         fps_frames = 0;
-        fps_window_start = fps_now;
+        fps_window_start = snapshot_time;
       }
       continue;
     }
 
-    auto view = worker.view();
-    const auto snapshot_time = Clock::now();
-    if (!pose_valid || !target || view.source_time == Clock::time_point{} ||
-        snapshot_time - view.source_time > 250ms) {
-      view.plan = {};
-      view.trace.reset();
-      view.status = !pose_valid ? "No image-matched pose: planning paused" :
-        (!target ? "No tracked target" : "Waiting for a fresh MPC result");
-    }
-
-    const double frame_seconds = std::chrono::duration<double>(snapshot_time - previous_frame).count();
-    previous_frame = snapshot_time;
     GuiSnapshot snapshot;
     snapshot.image = image;
     snapshot.detections = std::move(detections);
     snapshot.target = std::move(target);
-    snapshot.view = std::move(view);
+    snapshot.view = std::move(*view);
     snapshot.feedback = feedback;
     snapshot.image_q = image_q;
     snapshot.armor_q = armor_q;
@@ -931,13 +1109,11 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     snapshot.speed = speed;
     snapshot.board_speed = board_speed;
     snapshot.use_default = use_default;
-    snapshot.fps = frame_seconds > 0 ? 1 / frame_seconds : 0;
-    snapshot.detection_ms = std::chrono::duration<double, std::milli>(
-      tracking_start - detection_start).count();
-    snapshot.tracker_ms = std::chrono::duration<double, std::milli>(
-      tracking_finish - tracking_start).count();
-    snapshot.read_age = std::chrono::duration<double, std::milli>(frame_read - image_time).count();
-    snapshot.image_age = std::chrono::duration<double, std::milli>(snapshot_time - image_time).count();
+    snapshot.fps = inst_fps;
+    snapshot.detection_ms = detection_ms;
+    snapshot.tracker_ms = tracker_ms;
+    snapshot.read_age = read_age;
+    snapshot.image_age = image_age;
     snapshot.tracker_state = tracker_state;
     if (detect_timing) snapshot.detect_profile = yolo.timing();
     snapshot.snapshot_time = snapshot_time;
@@ -964,6 +1140,7 @@ int main(int argc, char * argv[])
   const auto enable_control = cli.get<bool>("enable-control");
   const auto detect_timing = cli.get<bool>("detect-timing");
   const auto headless = cli.get<bool>("headless");
+  const auto omniscope = cli.get<bool>("omniscope");
   const auto allow_unlit = cli.get<bool>("allow-unlit");
   const auto record = cli.get<bool>("record");
   const auto record_fps = cli.get<double>("record-fps");
@@ -976,7 +1153,8 @@ int main(int argc, char * argv[])
     return 1;
   }
   try {
-    return run(config_path, enable_control, detect_timing, headless, allow_unlit, record, record_fps);
+    return run(config_path, enable_control, detect_timing, headless, omniscope, allow_unlit, record,
+      record_fps);
   } catch (const std::exception & e) {
     tools::logger()->error("自瞄可视化退出：{}", e.what());
     return 1;

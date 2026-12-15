@@ -14,7 +14,8 @@
 | `tests/archive/` | 重复示例和旧协议实验，不注册编译目标 |
 | `calibration/` | 标定工具，按目标单独编译，见 [棋盘格标定说明](calibration/README.md) |
 | `configs/`、`assets/` | 机器人参数、模型；PlotJuggler 布局位于 `configs/plotjuggler/` |
-| `scripts/setup/`、`scripts/deploy/` | 依赖安装/交换空间脚本、自启/守护脚本 |
+| `third_party/OmniScope/` | OmniScope 调试平台 git 子模块（C++ 遥测 SDK + 网页上位机） |
+| `scripts/setup/`、`scripts/deploy/`、`scripts/debug/` | 依赖安装/交换空间脚本、自启/守护脚本、调试门户启动脚本 |
 | `docs/protocols/` | 当前 AB 协议说明、裁判协议 PDF/文本、ROS 消息说明 |
 | `docs/debugging/`、`logs/`、`out/` | 历史诊断快照、运行日志、生成结果 |
 
@@ -46,6 +47,9 @@ VS Code CMake Tools 检测到 `CMakePresets.json` 时使用预设模式，不显
 `auto_aim_debug_mpc` 是实机 GUI，可显示识别、跟踪、MPC 轨迹、原始姿态和期望姿态。
 默认允许云台跟随；`--enable-control=false` 仅接收反馈，开火位始终关闭，见
 [自瞄 MPC 可视化说明](docs/debugging/auto-aim-mpc-gui.md)。
+也支持通过 OmniScope 网页查看曲线、3D、图像和日志；无头模式配合网页调试可避免本地 GUI
+开销，见 [OmniScope 调试说明](docs/debugging/omniscope.md)。首次检出仓库需执行
+`git submodule update --init --recursive`。
 云台动态响应调节使用独立的 `gimbal_mpc_response_test`，支持可调矩形轨迹、内置波形图和
 实测数据导出，见 [MPC 响应测试说明](docs/debugging/gimbal-mpc-response.md)。
 缺少 ROS2 或 `sp_msgs` 时跳过 `sentry`，其余 MPC 目标仍可编译。

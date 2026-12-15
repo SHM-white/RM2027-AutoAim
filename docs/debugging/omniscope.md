@@ -1,0 +1,98 @@
+# OmniScope 网页调试与遥测
+
+仓库通过 git 子模块引入兄弟队伍的
+[OmniScope](https://github.com/LBWGitHub001/OmniScope) 调试平台：
+
+```bash
+git submodule update --init --recursive
+```
+
+`third_party/OmniScope/sdk` 提供 C++ 遥测 SDK（`OmniScope::Cpp`），
+`third_party/OmniScope/host` 提供 Python + React 网页门户。当前在
+`auto_aim_debug_mpc` 中接入，用于实时曲线、3D 场景、图像流和日志观察。
+
+## 启动
+
+先启动上位机门户（在机器人或同一局域网调试 PC 上均可）：
+
+```bash
+./scripts/debug/omniscope_host.sh --port 8080 --no-browser
+# 或直接：
+./third_party/OmniScope/host/start.sh --port 8080
+```
+
+浏览器打开 `http://127.0.0.1:8080/`，首页会通过 UDP beacon 自动发现车辆。
+首次启动时脚本会尝试创建虚拟环境；仅 Watch/Replay 时系统 Python 标准库即可运行，
+导出视频等功能需要 `host/requirements.txt` 中的可选依赖。
+
+运行自瞄调试入口：
+
+```bash
+# 推荐：无本地 OpenCV GUI，检测/控制主循环最快，网页承担调试显示
+./build-release/auto_aim_debug_mpc configs/sentry.yaml --headless
+
+# 或保留本地 GUI，网页同时可用
+./build-release/auto_aim_debug_mpc configs/sentry.yaml
+
+# 不需要任何遥测时关闭
+./build-release/auto_aim_debug_mpc configs/sentry.yaml --omniscope=false
+```
+
+程序启动日志会出现：
+
+```text
+OmniScope 遥测已启用：sender=sentry_auto_aim remote=1 local=0 control=15000 beacon=15999 log_dir=logs
+```
+
+在网页首页点击对应车辆进入 Watch；车辆标识来自配置中的
+`remote_logger.sender_name`。同一局域网多台机器人应使用不同的 `sender_name`。
+
+## 已发布的调试数据
+
+`auto_aim_debug_mpc` 每帧发布：
+
+- 曲线：FPS、`detect_ms`、`tracker_ms`、`read_age_ms`、`image_age_ms`、
+  弹速、反馈云台 yaw/pitch 及角速度、MPC 指令 yaw/pitch/速度/加速度、
+  yaw/pitch 误差、MPC 求解耗时、目标滤波位置/朝向/转速，以及 detect 分段耗时
+  （`detect_pre_ms` / `detect_forward_ms` / `detect_post_ms` / `detect_other_ms`）。
+- 图像流：
+  - `camera_feed`：原始相机画面；
+  - `auto_aim_hud`：本地 GUI 启用时渲染出的相机区域叠加画面（含检测框、跟踪与轨迹）。
+- 3D marker（`world` 坐标系，并发布静默 TF `world -> base_link`）：
+  - `gimbal`：当前云台前向与 MPC 指令前向箭头；
+  - `mpc_reference` / `mpc_command`：预测参考轨迹与 MPC 指令轨迹；
+  - `target_armor` / `target`：跟踪器估计的装甲板位置与目标中心。
+- 日志：启动模式、跟踪器状态变化、规划线程 `TX FOLLOW` / `TX STOP` 状态变化。
+
+图像流只在网页订阅对应通道时才通过 UDP 发送；`camera_feed` 默认 640 宽、
+JPEG 质量 60，具体由配置控制。
+
+## 配置
+
+在 YAML 中添加 `remote_logger` 节点（`configs/sentry.yaml`、
+`configs/jetson_trt.yaml`、`configs/sentry_sim.yaml` 已提供示例）：
+
+```yaml
+remote_logger:
+  sender_name: "sentry_auto_aim"
+  control_port: 15000
+  beacon_port: 15999
+  enable_remote: true
+  enable_local: false   # true 时写 logs/run_*.rlog，可在网页 Replay/Dump 回放
+  log_dir: "logs"
+  var_buffer_size: 1024
+  img_buffer_size: 10
+  img_width: 640
+  img_quality: 60
+  heartbeat_interval_ms: 500
+  app: "normal"
+  beacon_interval_ms: 1000
+  head_timeout_ms: 2000
+```
+
+缺省 `remote_logger` 时仍会以默认值启用（`sender_name` 为 `auto_aim_mpc`、
+不写本地 rlog），可用 `--omniscope=false` 完全关闭。网络需要放通 UDP
+`15000`（车控制）、`15001`（队首数据，由 Host 自动分配）、`15999`（beacon）。
+
+SDK 写入的 `logger.hpp` / `omni.hpp` 封装位于 `tools/omni.hpp` / `tools/omni.cpp`，
+后续其他入口也可以直接复用 `tools::omni::plot/image/log/markers/tf`。
