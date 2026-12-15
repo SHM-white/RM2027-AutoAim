@@ -4,6 +4,7 @@
 #include <Eigen/Dense>  // 必须在opencv2/core/eigen.hpp上面
 #include <Eigen/Geometry>
 #include <opencv2/core/eigen.hpp>
+#include <optional>
 
 #include "armor.hpp"
 #include "armor_geometry.hpp"
@@ -20,6 +21,9 @@ public:
   void set_R_gimbal2world(const Eigen::Quaterniond & q);
 
   void solve(Armor & armor) const;
+
+  // 仅做 PnP 并返回装甲板中心相对云台坐标系的坐标，不做 yaw 优化或世界系变换。
+  std::optional<Eigen::Vector3d> solve_gimbal_xyz(const Armor & armor) const;
 
   std::vector<cv::Point2f> reproject_armor(
     const Eigen::Vector3d & xyz_in_world, double yaw, ArmorType type, ArmorName name) const;

@@ -41,7 +41,9 @@ public:
   std::map<std::string, double> data;  //卡方检验数据
   std::deque<int> recent_nis_failures{0};
   size_t window_size = 100;
-  double last_nis;
+  double nis_threshold = 0.711;
+  double nees_threshold = 0.711;
+  double last_nis = 0;
 
 private:
   Eigen::MatrixXd I;

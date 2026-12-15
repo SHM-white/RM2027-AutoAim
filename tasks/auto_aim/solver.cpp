@@ -2,6 +2,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <cmath>
 #include <vector>
 #include <stdexcept>
 
@@ -72,6 +73,28 @@ void Solver::solve(Armor & armor) const
   if (is_balance) return;
 
   optimize_yaw(armor);
+}
+
+std::optional<Eigen::Vector3d> Solver::solve_gimbal_xyz(const Armor & armor) const
+{
+  if (armor.points.size() != 4) return std::nullopt;
+  const auto & object_points = armor_object_points(armor.type, armor.name);
+  cv::Vec3d rvec, tvec;
+  try {
+    if (!cv::solvePnP(
+          object_points, armor.points, camera_matrix_, distort_coeffs_, rvec, tvec, false,
+          cv::SOLVEPNP_IPPE))
+      return std::nullopt;
+  } catch (const cv::Exception &) {
+    return std::nullopt;
+  }
+  if (!std::isfinite(tvec[0]) || !std::isfinite(tvec[1]) || !std::isfinite(tvec[2]))
+    return std::nullopt;
+  Eigen::Vector3d xyz_in_camera;
+  cv::cv2eigen(tvec, xyz_in_camera);
+  const Eigen::Vector3d xyz_in_gimbal = R_camera2gimbal_ * xyz_in_camera + t_camera2gimbal_;
+  if (!xyz_in_gimbal.allFinite()) return std::nullopt;
+  return xyz_in_gimbal;
 }
 
 std::vector<cv::Point2f> Solver::reproject_armor(

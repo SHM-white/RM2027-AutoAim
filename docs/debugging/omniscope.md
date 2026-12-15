@@ -55,6 +55,13 @@ OmniScope 遥测已启用：sender=sentry_auto_aim remote=1 local=0 control=1500
   弹速、反馈云台 yaw/pitch 及角速度、MPC 指令 yaw/pitch/速度/加速度、
   yaw/pitch 误差、MPC 求解耗时、目标滤波位置/朝向/转速，以及 detect 分段耗时
   （`detect_pre_ms` / `detect_forward_ms` / `detect_post_ms` / `detect_other_ms`）。
+- 装甲板原始观测（YOLO 识别后经 PnP 解算到云台坐标系的球坐标，按画面中心距离排序）：
+  - `obs_armor_count`：本帧有效观测数量；
+  - `obs_armor{i}_yaw_deg` / `obs_armor{i}_pitch_deg` / `obs_armor{i}_distance_m`：
+    第 i 个装甲板相对云台的 yaw、pitch（度）与距离（米），最多输出 8 个；
+  - `obs_armor{i}_confidence` / `obs_armor{i}_name` / `obs_armor{i}_type`：置信度与类别编号；
+  - 最近画面中心的一个同时以 `obs_armor_yaw_deg` / `obs_armor_pitch_deg` /
+    `obs_armor_distance_m` 输出，方便直接选择曲线。
 - 图像流：
   - `camera_feed`：原始相机画面；
   - `auto_aim_hud`：本地 GUI 启用时渲染出的相机区域叠加画面（含检测框、跟踪与轨迹）。
@@ -96,3 +103,31 @@ remote_logger:
 
 SDK 写入的 `logger.hpp` / `omni.hpp` 封装位于 `tools/omni.hpp` / `tools/omni.cpp`，
 后续其他入口也可以直接复用 `tools::omni::plot/image/log/markers/tf`。
+
+## EKF 参数配置
+
+`tasks/auto_aim/tracker.cpp` 从配置读取以下可选 EKF 参数；缺省值与旧版硬编码一致：
+
+```yaml
+ekf_v1: 100.0                 # 普通目标线性加速度过程噪声方差
+ekf_v2: 400.0                 # 普通目标角加速度过程噪声方差
+ekf_outpost_v1: 10.0          # 前哨站线性加速度过程噪声方差
+ekf_outpost_v2: 0.1           # 前哨站角加速度过程噪声方差
+ekf_r_yaw: 0.004              # yaw 观测测量方差
+ekf_r_pitch: 0.004            # pitch 观测测量方差
+ekf_r_distance_log_coeff: 1.0 # distance 方差 = log(|delta_angle|+1)*coeff + base
+ekf_r_distance_base: 1.0
+ekf_r_armor_yaw_log_coeff: 0.005 # armor yaw 方差 = log(|distance|+1)*coeff + base
+ekf_r_armor_yaw_base: 0.09
+ekf_p0_normal: [1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1]
+ekf_p0_balance: [1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1]
+ekf_p0_outpost: [1, 64, 1, 64, 1, 81, 0.4, 100, 1e-4, 0, 0]
+ekf_p0_base: [1, 64, 1, 64, 1, 64, 0.4, 100, 1e-4, 0, 0]
+ekf_nis_threshold: 0.711
+ekf_nees_threshold: 0.711
+ekf_nis_window: 100
+ekf_nis_bad_rate: 0.4
+```
+
+`ekf_p0_*` 必须为 11 个数，对应状态 `x vx y vy z vz a w r l h`；缺失、数量不对或无法解析时
+会回退到默认值并打印警告。

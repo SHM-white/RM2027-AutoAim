@@ -1,5 +1,6 @@
 #include "target.hpp"
 
+#include <cmath>
 #include <numeric>
 
 #include "tools/logger.hpp"
@@ -9,13 +10,14 @@ namespace auto_aim
 {
 Target::Target(
   const Armor & armor, std::chrono::steady_clock::time_point t, double radius, int armor_num,
-  Eigen::VectorXd P0_dig)
+  Eigen::VectorXd P0_dig, const EkfParams & ekf_params)
 : name(armor.name),
   armor_type(armor.type),
   jumped(false),
   last_id(0),
   update_count_(0),
   armor_num_(armor_num),
+  ekf_params_(ekf_params),
   t_(t),
   is_switch_(false),
   is_converged_(false),
@@ -47,6 +49,9 @@ Target::Target(
   };
 
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);  //初始化滤波器（预测量、预测量协方差）
+  ekf_.nis_threshold = ekf_params_.nis_threshold;
+  ekf_.nees_threshold = ekf_params_.nees_threshold;
+  ekf_.window_size = ekf_params_.nis_window;
 }
 
 Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
@@ -63,6 +68,9 @@ Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
   };
 
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);  //初始化滤波器（预测量、预测量协方差）
+  ekf_.nis_threshold = ekf_params_.nis_threshold;
+  ekf_.nees_threshold = ekf_params_.nees_threshold;
+  ekf_.window_size = ekf_params_.nis_window;
 }
 
 void Target::predict(std::chrono::steady_clock::time_point t)
@@ -93,14 +101,9 @@ void Target::predict(double dt)
 
   // Piecewise White Noise Model
   // https://github.com/rlabbe/Kalman-and-Bayesian-Filters-in-Python/blob/master/07-Kalman-Filter-Math.ipynb
-  double v1, v2;
-  if (name == ArmorName::outpost) {
-    v1 = 10;   // 前哨站加速度方差
-    v2 = 0.1;  // 前哨站角加速度方差
-  } else {
-    v1 = 100;  // 加速度方差
-    v2 = 400;  // 角加速度方差
-  }
+  const bool is_outpost = name == ArmorName::outpost;
+  const double v1 = is_outpost ? ekf_params_.outpost_v1 : ekf_params_.v1;
+  const double v2 = is_outpost ? ekf_params_.outpost_v2 : ekf_params_.v2;
   auto a = dt * dt * dt * dt / 4;
   auto b = dt * dt * dt / 2;
   auto c = dt * dt;
@@ -192,8 +195,11 @@ void Target::update_ypda(const Armor & armor, int id)
   auto center_yaw = std::atan2(armor.xyz_in_world[1], armor.xyz_in_world[0]);
   auto delta_angle = tools::limit_rad(armor.ypr_in_world[0] - center_yaw);
   Eigen::VectorXd R_dig{
-    {4e-3, 4e-3, log(std::abs(delta_angle) + 1) + 1,
-     log(std::abs(armor.ypd_in_world[2]) + 1) / 200 + 9e-2}};
+    {ekf_params_.r_yaw, ekf_params_.r_pitch,
+     ekf_params_.r_distance_log_coeff * std::log(std::abs(delta_angle) + 1.0) +
+       ekf_params_.r_distance_base,
+     ekf_params_.r_armor_yaw_log_coeff * std::log(std::abs(armor.ypd_in_world[2]) + 1.0) +
+       ekf_params_.r_armor_yaw_base}};
 
   //测量过程噪声偏差的方差
   Eigen::MatrixXd R = R_dig.asDiagonal();

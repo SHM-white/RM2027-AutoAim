@@ -62,6 +62,32 @@ min_detect_count: 5
 max_temp_lost_count: 15
 outpost_max_temp_lost_count: 75
 
+#####-----EKF参数-----#####
+# 过程噪声（分段白噪声模型）：线性加速度/角加速度方差
+ekf_v1: 100.0
+ekf_v2: 400.0
+ekf_outpost_v1: 10.0
+ekf_outpost_v2: 0.1
+# 测量噪声 R：yaw / pitch 固定方差
+ekf_r_yaw: 0.004
+ekf_r_pitch: 0.004
+# distance 方差 = log(|delta_angle|+1) * coeff + base
+ekf_r_distance_log_coeff: 1.0
+ekf_r_distance_base: 1.0
+# armor yaw 方差 = log(|distance|+1) * coeff + base
+ekf_r_armor_yaw_log_coeff: 0.005
+ekf_r_armor_yaw_base: 0.09
+# 初始协方差 P0 对角线（11 维：x vx y vy z vz a w r l h）
+ekf_p0_normal: [1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1]
+ekf_p0_balance: [1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1]
+ekf_p0_outpost: [1, 64, 1, 64, 1, 81, 0.4, 100, 1e-4, 0, 0]
+ekf_p0_base: [1, 64, 1, 64, 1, 64, 0.4, 100, 1e-4, 0, 0]
+# 卡方检验阈值 / 滑窗 / 连续失败比例判定
+ekf_nis_threshold: 0.711
+ekf_nees_threshold: 0.711
+ekf_nis_window: 100
+ekf_nis_bad_rate: 0.4
+
 #####-----aimer参数-----#####
 yaw_offset: -2.3 # degree
 pitch_offset: 0    # degree
@@ -80,8 +106,8 @@ auto_fire: false
 
 #####-----相机参数-----#####
 camera_name: "hikrobot"
-exposure_ms: 5
-gain: 16.5
+exposure_ms: 5.84
+gain: 16.98
 vid_pid: "2bdf:0001"
 R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
@@ -127,7 +153,7 @@ remote_logger:
   control_port: 15000
   beacon_port: 15999
   enable_remote: true
-  enable_local: false   # 设为 true 时写入 logs/run_*.rlog，可回放/导出
+  enable_local: true   # 设为 true 时写入 logs/run_*.rlog，可回放/导出
   log_dir: "logs"
   var_buffer_size: 1024
   img_buffer_size: 10

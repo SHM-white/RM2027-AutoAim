@@ -46,6 +46,9 @@ private:
   std::chrono::steady_clock::time_point last_timestamp_;
   ArmorPriority omni_target_priority_;
   bool allow_unlit_ = false;
+  EkfParams ekf_params_;
+  Eigen::VectorXd p0_normal_, p0_balance_, p0_outpost_, p0_base_;
+  double nis_bad_rate_ = 0.4;
 
   void state_machine(bool found);
 

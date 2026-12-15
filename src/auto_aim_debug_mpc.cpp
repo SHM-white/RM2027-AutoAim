@@ -26,6 +26,7 @@
 #include "tasks/auto_aim/yolo.hpp"
 #include "tools/exiter.hpp"
 #include "tools/logger.hpp"
+#include "tools/math_tools.hpp"
 #include "tools/omni.hpp"
 #include "tools/recorder.hpp"
 #include "detection_timing_panel.hpp"
@@ -1070,6 +1071,46 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
           data["detect_post_ms"] = profile.postprocessing_ms();
           data["detect_other_ms"] = profile.ms(auto_aim::DetectStage::other);
           data["detect_total_ms"] = profile.total_ms;
+        }
+      }
+
+      struct ArmorObservation
+      {
+        const auto_aim::Armor * armor;
+        Eigen::Vector3d ypd;
+        double center_distance;
+      };
+      std::vector<ArmorObservation> observations;
+      if (pose_valid) {
+        const cv::Point2f image_center(image.cols / 2.0f, image.rows / 2.0f);
+        observations.reserve(detections.size());
+        for (const auto & armor : detections) {
+          const auto xyz_in_gimbal = solver.solve_gimbal_xyz(armor);
+          if (!xyz_in_gimbal) continue;
+          const Eigen::Vector3d ypd = tools::xyz2ypd(*xyz_in_gimbal);
+          if (!ypd.allFinite()) continue;
+          observations.push_back({&armor, ypd, cv::norm(armor.center - image_center)});
+        }
+        std::sort(
+          observations.begin(), observations.end(), [](const auto & a, const auto & b) {
+            return a.center_distance < b.center_distance;
+          });
+      }
+      data["obs_armor_count"] = static_cast<int>(observations.size());
+      constexpr std::size_t max_obs_armors = 8;
+      for (std::size_t i = 0; i < std::min(observations.size(), max_obs_armors); ++i) {
+        const auto & obs = observations[i];
+        const std::string prefix = fmt::format("obs_armor{}", i);
+        data[prefix + "_yaw_deg"] = obs.ypd[0] * degrees;
+        data[prefix + "_pitch_deg"] = obs.ypd[1] * degrees;
+        data[prefix + "_distance_m"] = obs.ypd[2];
+        data[prefix + "_confidence"] = obs.armor->confidence;
+        data[prefix + "_name"] = static_cast<int>(obs.armor->name);
+        data[prefix + "_type"] = static_cast<int>(obs.armor->type);
+        if (i == 0) {
+          data["obs_armor_yaw_deg"] = obs.ypd[0] * degrees;
+          data["obs_armor_pitch_deg"] = obs.ypd[1] * degrees;
+          data["obs_armor_distance_m"] = obs.ypd[2];
         }
       }
       tools::omni::plot(data);
