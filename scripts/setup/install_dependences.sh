@@ -113,36 +113,4 @@ if [ ! -d "/opt/MVS" ]; then
     ls /opt/MVS || true
 fi
 
-if [ ! -d "/opt/ros/humble" ]; then
-    sudo apt install software-properties-common -y
-    sudo add-apt-repository universe
-    sudo apt update && sudo apt install curl -y
-    export ROS_APT_SOURCE_VERSION=$(curl -s https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest | grep -F "tag_name" | awk -F\" '{print $4}')
-    sudo curl -L -o /tmp/ros2-apt-source.deb "https://github.com/ros-infrastructure/ros-apt-source/releases/download/${ROS_APT_SOURCE_VERSION}/ros2-apt-source_${ROS_APT_SOURCE_VERSION}.$(. /etc/os-release && echo ${UBUNTU_CODENAME:-${VERSION_CODENAME}})_all.deb"
-    sudo dpkg -i /tmp/ros2-apt-source.deb || true
-    sudo apt update & sudo apt upgrade -y
-    sudo apt install ros-humble-desktop-full -y
-    sudo apt install ros-dev-tools -y
-
-    # WRITE source /opt/ros/humble/setup.bash to user's .bashrc (handling sudo)
-    if [ -n "$real_home" ] && [ -f "$real_home/.bashrc" ]; then
-        if ! grep -Fq "source /opt/ros/humble/setup.bash" "$real_home/.bashrc"; then
-            echo "" >> "$real_home/.bashrc"
-            echo "source /opt/ros/humble/setup.bash" >> "$real_home/.bashrc"
-            echo "Added ROS setup to $real_home/.bashrc"
-        else
-            echo "ROS setup already present in $real_home/.bashrc"
-        fi
-    fi
-
-    source /opt/ros/humble/setup.bash
-    sudo apt install ros-humble-plotjuggler-ros -y
-fi
-
-mkdir "$real_home/ros_ws/src" || true
-cp "$PROJECT_ROOT/sp_msgs" "$real_home/ros_ws/src/" -r
-cd "$real_home/ros_ws"
-source /opt/ros/humble/setup.bash || true
-# rosdep update
-# rosdep install --from-paths src --ignore-src -r -y
-colcon build --symlink-install
+# ROS2/sp_msgs are no longer required: vision and decision use io/uds.

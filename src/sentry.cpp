@@ -1,32 +1,129 @@
-#include <fmt/core.h>
-
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
+#include <list>
 #include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
-#include <thread>
+#include <string>
+#include <vector>
 
 #include "io/camera.hpp"
-#include "io/dm_imu/dm_imu.hpp"
 #include "io/gimbal/gimbal.hpp"
-#include "io/nav_serial.hpp"
-#include "io/ros2/publish2nav.hpp"
-#include "io/ros2/ros2.hpp"
-#include "io/usbcamera/usbcamera.hpp"
+#include "io/uds/messages.hpp"
+#include "io/uds/uds_server.hpp"
 #include "tasks/auto_aim/aimer.hpp"
+#include "tasks/auto_aim/armor.hpp"
 #include "tasks/auto_aim/shooter.hpp"
 #include "tasks/auto_aim/solver.hpp"
+#include "tasks/auto_aim/target.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/yolo.hpp"
-#include "tasks/omniperception/decider.hpp"
-#include "tasks/sentry_decision/sentry_decision.hpp"
 #include "tools/exiter.hpp"
-#include "tools/img_tools.hpp"
-#include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/plotter.hpp"
-#include "tools/recorder.hpp"
+#include "tools/yaml.hpp"
 
-using namespace std::chrono;
+namespace {
+
+auto_aim::Color enemy_color_from(const std::string & config_path)
+{
+  const auto yaml = tools::load(config_path);
+  if (yaml["enemy_color"] && yaml["enemy_color"].as<std::string>() == "red")
+    return auto_aim::Color::red;
+  return auto_aim::Color::blue;
+}
+
+uint8_t tracker_state_code(const std::string & state)
+{
+  if (state == "tracking") return static_cast<uint8_t>(io::uds::TargetStateCode::Tracking);
+  if (state == "temp_lost") return static_cast<uint8_t>(io::uds::TargetStateCode::TempLost);
+  if (state == "switching") return static_cast<uint8_t>(io::uds::TargetStateCode::Switching);
+  if (state == "detecting") return static_cast<uint8_t>(io::uds::TargetStateCode::Detecting);
+  return static_cast<uint8_t>(io::uds::TargetStateCode::Lost);
+}
+
+void filter_armors(
+  std::list<auto_aim::Armor> & armors, auto_aim::Color enemy_color,
+  const io::uds::InvincibleList & invincible, const io::uds::TargetSelection & selection)
+{
+  armors.remove_if([&](const auto_aim::Armor & a) { return a.color != enemy_color; });
+  armors.remove_if([&](const auto_aim::Armor & a) { return a.name == auto_aim::ArmorName::five; });
+  armors.remove_if(
+    [&](const auto_aim::Armor & a) { return a.name == auto_aim::ArmorName::outpost; });
+
+  const int inv_count = static_cast<int>(invincible.count);
+  for (int i = 0; i < inv_count && i < 16; ++i) {
+    const int id = invincible.ids[i];
+    if (id < 1 || id > 8) continue;
+    const auto name = static_cast<auto_aim::ArmorName>(id - 1);
+    armors.remove_if([&](const auto_aim::Armor & a) { return a.name == name; });
+  }
+
+  if (!selection.enabled || selection.count == 0) return;
+
+  std::vector<auto_aim::ArmorName> allowed;
+  const int sel_count = static_cast<int>(selection.count);
+  for (int i = 0; i < sel_count && i < 16; ++i) {
+    const int id = selection.ids[i];
+    if (id >= 1 && id <= 8) allowed.push_back(static_cast<auto_aim::ArmorName>(id - 1));
+  }
+  if (allowed.empty()) return;
+
+  armors.remove_if([&](const auto_aim::Armor & a) {
+    return std::find(allowed.begin(), allowed.end(), a.name) == allowed.end();
+  });
+}
+
+io::uds::TargetState make_target_state(
+  const std::list<auto_aim::Target> & targets, const std::list<auto_aim::Armor> & armors,
+  const io::GimbalState & gimbal_state, const std::string & tracker_state)
+{
+  io::uds::TargetState ts{};
+  ts.state = tracker_state_code(tracker_state);
+  ts.gimbal_yaw = gimbal_state.yaw;
+  ts.gimbal_pitch = gimbal_state.pitch;
+  ts.frame = static_cast<uint8_t>(io::uds::Frame::World);
+
+  if (targets.empty()) {
+    ts.valid = 0;
+    ts.state = static_cast<uint8_t>(io::uds::TargetStateCode::Lost);
+    ts.target_id = 0;
+    return ts;
+  }
+
+  const auto & target = targets.front();
+  const auto x = target.ekf_x();
+  ts.valid = 1;
+  ts.target_id = static_cast<uint8_t>(target.name) + 1;
+  ts.world_x = static_cast<float>(x[0]);
+  ts.world_y = static_cast<float>(x[2]);
+  ts.world_z = static_cast<float>(x[4]);
+  ts.vx = static_cast<float>(x[1]);
+  ts.vy = static_cast<float>(x[3]);
+  ts.yaw = static_cast<float>(x[6]);
+  ts.x = ts.world_x;
+  ts.y = ts.world_y;
+  ts.z = ts.world_z;
+  ts.distance = std::sqrt(ts.x * ts.x + ts.y * ts.y + ts.z * ts.z);
+
+  for (const auto & armor : armors) {
+    if (armor.name != target.name) continue;
+    ts.gimbal_x = static_cast<float>(armor.xyz_in_gimbal[0]);
+    ts.gimbal_y = static_cast<float>(armor.xyz_in_gimbal[1]);
+    ts.gimbal_z = static_cast<float>(armor.xyz_in_gimbal[2]);
+    ts.frame = static_cast<uint8_t>(io::uds::Frame::Gimbal);
+    ts.x = ts.gimbal_x;
+    ts.y = ts.gimbal_y;
+    ts.z = ts.gimbal_z;
+    ts.distance = std::sqrt(ts.x * ts.x + ts.y * ts.y + ts.z * ts.z);
+    break;
+  }
+
+  return ts;
+}
+
+}  // namespace
 
 const std::string keys =
   "{help h usage ? |                        | 输出命令行参数说明}"
@@ -36,29 +133,30 @@ int main(int argc, char * argv[])
 {
   tools::Exiter exiter;
   tools::Plotter plotter;
-  // tools::Recorder recorder;
 
   cv::CommandLineParser cli(argc, argv, keys);
   if (cli.has("help")) {
     cli.printMessage();
     return 0;
   }
-  auto config_path = cli.get<std::string>(0);
+  const auto config_path = cli.get<std::string>(0);
+  const auto enemy_color = enemy_color_from(config_path);
 
-  io::ROS2 ros2;
-  
-  sentry_decision::SentryDecider decider_sentry;
+  std::atomic<uint8_t> game_progress{0};
 
-  // io::CBoard cboard(config_path);
-  io::Gimbal gimbal(config_path, nullptr, [&](uint16_t cmd_id, const uint8_t* data, uint16_t len){
-    decider_sentry.referee_callback(cmd_id, data, len);
-  }, nullptr);
-  io::NavSerial nav(config_path);  // independent navigation UART
+  io::UdsServer ipc(config_path);
+  ipc.start();
+
+  io::Gimbal gimbal(
+    config_path, nullptr, nullptr,
+    [&](uint16_t cmd_id, const std::vector<uint8_t> & data) {
+      ipc.send_referee(cmd_id, data.data(), static_cast<uint16_t>(data.size()));
+      if (cmd_id == 0x0001 && data.size() >= 11) {
+        game_progress.store(static_cast<uint8_t>((data[0] >> 4) & 0x0F));
+      }
+    });
+
   io::Camera camera(config_path);
-  io::DM_IMU dm_imu{};
-  // io::Camera back_camera("configs/camera.yaml");
-  // io::USBCamera usbcam1("video0", config_path);
-  // io::USBCamera usbcam2("video2", config_path);
 
   auto_aim::YOLO yolo(config_path, false);
   auto_aim::Solver solver(config_path);
@@ -66,112 +164,89 @@ int main(int argc, char * argv[])
   auto_aim::Aimer aimer(config_path);
   auto_aim::Shooter shooter(config_path);
 
-  // omniperception::Decider decider(config_path);
-
   cv::Mat img;
-
   std::chrono::steady_clock::time_point timestamp;
-  io::Command last_command;
-
-  decider_sentry.start_nav_thread(&dm_imu);
+  auto last_seen_time = std::chrono::steady_clock::now();
+  auto last_target_send = std::chrono::steady_clock::now();
+  auto last_status_send = std::chrono::steady_clock::now();
+  uint32_t frame_count = 0;
 
   while (!exiter.exit()) {
     camera.read(img, timestamp);
-    //Eigen::Quaterniond q = dm_imu.imu_at(timestamp);
-    auto q = gimbal.q(timestamp);
-    // recorder.record(img, q, timestamp);
 
-    /// 自瞄核心逻辑
+    const auto q = gimbal.q(timestamp);
     solver.set_R_gimbal2world(q);
-
-    Eigen::Vector3d gimbal_pos = tools::eulers(solver.R_gimbal2world(), 2, 1, 0);
+    const auto gimbal_pos = tools::eulers(solver.R_gimbal2world(), 2, 1, 0);
 
     auto armors = yolo.detect(img);
-
-    // decider.get_invincible_armor(ros2.subscribe_enemy_status()); // 相关接口尚屏蔽
-
-    // decider.armor_filter(armors);
-
-    // decider.get_auto_aim_target(armors, ros2.subscribe_autoaim_target());
-
-    // decider.set_priority(armors);
+    filter_armors(armors, enemy_color, ipc.invincible(), ipc.target_selection());
 
     auto targets = tracker.track(armors, timestamp);
+    if (tracker.state() != "lost") last_seen_time = timestamp;
 
     io::Command command{false, false, 0, 0};
-
-    static auto last_seen_time = timestamp;
-    if (tracker.state() != "lost") {
-      last_seen_time = timestamp;
-    }
-
-    /// 全向感知逻辑
     if (tracker.state() == "lost") {
       if (std::chrono::duration<double>(timestamp - last_seen_time).count() > 1.0) {
-        // command = decider.decide(yolo, gimbal_pos, camera);
         static auto t0 = timestamp;
-        double t = std::chrono::duration<double>(timestamp - t0).count();
-        
+        const double t = std::chrono::duration<double>(timestamp - t0).count();
         command.control = true;
-        // 使云台yaw以1.5弧度/秒不断旋转并映射至[-PI, PI)
-        command.yaw = 0.5 * std::sin(t * 0.6) * M_PI;  // 1.5 rad/s的正弦波，幅值为PI
-        // if (command.yaw > M_PI) command.yaw -= 2 * M_PI;
-        
-        // pitch以2 rad/s的速度，在-0.2到+0.2弧度上下摆动
-        command.pitch = 15 / 57.3 * std::sin(t * 5.0) + 7.5 / 57.3;  // 2 rad/s的正弦波，幅值为0.2，中心位置为-7.5度
-        command.shoot = false;
+        command.yaw = 0.5 * std::sin(t * 0.6) * M_PI;
+        command.pitch = 15.0 / 57.3 * std::sin(t * 5.0) + 7.5 / 57.3;
       }
     } else {
       command = aimer.aim(targets, timestamp, gimbal.state().bullet_speed);
     }
 
-    /// 发射逻辑
+    const auto dec = ipc.command();
+    const bool allow_fire =
+      dec.fire_enable != 0 && dec.mode != static_cast<uint8_t>(io::uds::Mode::Retreat);
     if (tracker.state() != "lost") {
-      Eigen::Quaterniond current_q = gimbal.q(timestamp);
-      Eigen::Vector3d gimbal_pos_shoot = tools::eulers(current_q, 2, 1, 0);
-      command.shoot = shooter.shoot(command, aimer, targets, gimbal_pos_shoot);
+      command.shoot = shooter.shoot(command, aimer, targets, gimbal_pos) && allow_fire;
     } else {
       command.shoot = false;
     }
-    
-    io::NavData nav_data = decider_sentry.get_nav_data();
-    uint8_t cur_game_progress = decider_sentry.get_game_progress();
 
-    // game_progress == 4 代表比赛中，未开始比赛前不进行任何动作
 #ifdef NDEBUG
-    if (cur_game_progress != 4) {
+    if (game_progress.load() != 4) {
       command.control = false;
       command.shoot = false;
-      nav_data.linear_x = 0;
-      nav_data.linear_y = 0;
-      nav_data.angular_z = 0;
     }
 #endif
 
     gimbal.send(command);
-    nav.send(nav_data);
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_target_send >= std::chrono::milliseconds(20)) {
+      ipc.send_target(make_target_state(targets, armors, gimbal.state(), tracker.state()));
+      last_target_send = now;
+    }
+    if (now - last_status_send >= std::chrono::milliseconds(100)) {
+      io::uds::VisionStatus status{};
+      status.tracking_state = tracker_state_code(tracker.state());
+      status.game_progress = game_progress.load();
+      status.camera_ok = img.empty() ? 0 : 1;
+      status.gimbal_ok = gimbal.feedback().has_value() ? 1 : 0;
+      status.frame_count = frame_count;
+      status.target_id =
+        targets.empty() ? 0 : static_cast<uint8_t>(targets.front().name) + 1;
+      ipc.send_status(status);
+      last_status_send = now;
+    }
+    ++frame_count;
+
 #ifndef NDEBUG
     nlohmann::json json;
-    json["timestamp"] = std::chrono::duration_cast<std::chrono::milliseconds>(timestamp.time_since_epoch()).count();
+    json["timestamp"] =
+      std::chrono::duration_cast<std::chrono::milliseconds>(timestamp.time_since_epoch()).count();
     json["command"] = {
-      {"control", command.control},
-      {"shoot", command.shoot},
-      {"yaw", command.yaw},
-      {"pitch", command.pitch}
-    };
-    json["nav_data"] = {
-      {"linear_x", nav_data.linear_x},
-      {"linear_y", nav_data.linear_y},
-      {"angular_z", nav_data.angular_z}
-    };
+      {"control", command.control}, {"shoot", command.shoot},
+      {"yaw", command.yaw},         {"pitch", command.pitch}};
+    json["game_progress"] = game_progress.load();
+    json["fire_enable"] = dec.fire_enable;
     plotter.plot(json);
 #endif
-
-    /// ROS2通信
-    // Eigen::Vector4d target_info = decider.get_target_info(armors, targets);
-
-    // ros2.publish(target_info);
   }
-  decider_sentry.stop_nav_thread();
+
+  ipc.stop();
   return 0;
 }

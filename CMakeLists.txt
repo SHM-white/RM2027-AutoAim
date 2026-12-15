@@ -94,22 +94,6 @@ if(ENABLE_CUDA_DNN)
   message(STATUS "OpenCV DNN CUDA enabled for device: GPU")
 endif()
 
-# All ROS consumers use the same dependency check, including geometry_msgs.
-find_package(ament_cmake QUIET)
-find_package(rclcpp QUIET)
-find_package(std_msgs QUIET)
-find_package(geometry_msgs QUIET)
-find_package(rosidl_typesupport_cpp QUIET)
-find_package(sp_msgs QUIET)
-set(SPVISION_WITH_ROS2 OFF)
-if(ament_cmake_FOUND AND rclcpp_FOUND AND std_msgs_FOUND AND geometry_msgs_FOUND
-   AND rosidl_typesupport_cpp_FOUND AND sp_msgs_FOUND)
-  set(SPVISION_WITH_ROS2 ON)
-  message(STATUS "ROS2/sp_msgs found: sentry and manual ROS2 test targets enabled")
-else()
-  message(STATUS "Skipping sentry/ROS2 targets: source ROS2 and the built sp_msgs workspace to enable them")
-endif()
-
 include_directories(${PROJECT_SOURCE_DIR} ${OpenCV_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIR})
 
 add_subdirectory(third_party/OmniScope/sdk EXCLUDE_FROM_ALL)
@@ -118,11 +102,6 @@ add_subdirectory(tools)
 add_subdirectory(io)
 add_subdirectory(tasks/auto_aim)
 add_subdirectory(tasks/auto_buff)
-if(SPVISION_WITH_ROS2)
-  add_subdirectory(tasks/omniperception)
-  add_subdirectory(tasks/sentry_decision)
-endif()
-
 # Only sentry and MPC entry points are part of the default application build.
 add_subdirectory(src)
 

@@ -17,8 +17,6 @@ add_executable(auto_buff_debug_mpc auto_buff_debug_mpc.cpp)
 target_link_libraries(auto_buff_debug_mpc PRIVATE
   ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_buff tools io)
 
-if(SPVISION_WITH_ROS2)
-  add_executable(sentry sentry.cpp)
-  target_link_libraries(sentry PRIVATE
-    ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception sentry_decision tools io)
-endif()
+add_executable(sentry sentry.cpp)
+target_link_libraries(sentry PRIVATE
+  ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)

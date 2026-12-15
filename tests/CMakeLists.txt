@@ -20,8 +20,5 @@ add_manual_test(planner_test_offline planning/planner_test_offline.cpp auto_aim)
 add_manual_test(gimbal_mpc_response_test planning/gimbal_mpc_response_test.cpp tinympcstatic)
 add_manual_test(spinning_target_mpc_test planning/spinning_target_mpc_test.cpp tinympcstatic)
 
-if(SPVISION_WITH_ROS2)
-  add_manual_test(topic_loop_test ros2/topic_loop_test.cpp)
-  add_manual_test(cmd_vel_publisher_test ros2/cmd_vel_publisher_test.cpp)
-  add_manual_test(cmd_vel_subscriber_test ros2/cmd_vel_subscriber_test.cpp)
-endif()
+# ROS2-era manual tests (tests/ros2/) are retired with the UDS migration; the
+# sources remain for historical reference but are not registered as targets.

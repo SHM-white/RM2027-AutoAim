@@ -1,6 +1,9 @@
 # 2027 视觉迁移说明
 
 > 当前分支是**接口迁移和串口隔离**，不是已完成 2027 赛季靶标识别的可实战版本。
+> 2026-12 更新：`sentry` 已移除 ROS2/sp_msgs，视觉—决策改用 `io/uds`
+> （见 [视觉—决策 UDS 接口说明](vision-nav-decision-interface.md)）；本文“通讯变化”
+> 一节中的 ROS/NavSerial 内容仅作历史参考。
 
 ## 新赛季特征：只换函数，不增配置
 
@@ -12,8 +15,10 @@
 
 ## 通讯变化
 
+- **当前（2026-12）**：视觉—决策使用 `io/uds` 的 `AF_UNIX` + `SOCK_SEQPACKET`，
+  不再使用 ROS2/sp_msgs；`NavSerial`/`cmd_vel` 不再被 `sentry` 使用。
 - `Gimbal`：仍使用 `com_port`，只负责云台收发及其原有裁判系统接收。
-- `NavSerial`：只使用独立的 `nav_com_port`，负责导航控制。**不能与 `com_port` 相同**。
+- `NavSerial`（历史）：只使用独立的 `nav_com_port`，负责导航控制。**不能与 `com_port` 相同**。
 - 共用 `io/vision_protocol.hpp` 的 AB 帧头、打包结构及 CRC16；导航帧的旧 CD 帧头不再发送。
 - 新协议的 `NavData` 仍使用六个 little-endian IEEE-754 double，大小 55 字节。MCU/导航端必须同步更新帧头/结构、校验算法和串口路由。
 - 自瞄 Gimbal TX/RX 和导航 TX 不是同一帧长度；靠**物理串口**区分，不应在一条线混用。
@@ -25,7 +30,7 @@
 - `-DENABLE_LEGACY_CBOARD=ON` 仅恢复旧传输和 `CommandGener` 实现；归档入口不自动恢复构建。
 - 标定采集 `capture` 使用当前 Gimbal AB 接口，按目标手动编译，不依赖旧 C 板传输。
 - 历史应用和重复测试分别保存在 `src/archive/` 和 `tests/archive/`，供迁移核对，不再注册编译目标。
-- 当前默认应用只有 `sentry`（需要 ROS2/sp_msgs）和三个 MPC 入口。测试和标定按目标显式构建，详见 [当前构建说明](../readme.md) 和 [测试索引](../tests/README.md)。
+- 当前默认应用只有 `sentry`（不再需要 ROS2/sp_msgs）和三个 MPC 入口。测试和标定按目标显式构建，详见 [当前构建说明](../readme.md) 和 [测试索引](../tests/README.md)。
 
 ## 验证清单
 

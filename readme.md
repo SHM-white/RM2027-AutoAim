@@ -1,6 +1,8 @@
 # RM2027-AutoAim
 
-当前默认构建哨兵及 MPC 版本，通信使用 `io/gimbal/` 的 AB 串口协议。
+当前默认构建哨兵及 MPC 版本。云台通信使用 `io/gimbal/` 的 AB 串口协议，
+视觉与决策使用 `io/uds/` 的 Unix Domain Socket（默认 `/tmp/rm_sentry/vision.sock`），
+接口见 [视觉—决策 UDS 接口说明](docs/vision-nav-decision-interface.md)。
 上游算法介绍保存在 [docs/upstream-guide.md](docs/upstream-guide.md)。
 
 ## 目录
@@ -25,14 +27,13 @@
 依赖安装脚本为 `scripts/setup/install_dependences.sh`。
 
 ```bash
-# 哨兵需要先加载 ROS2 和已编译的 sp_msgs 消息包。
-source /opt/ros/humble/setup.bash
-source ~/ros_ws/install/setup.bash
-
 cmake --preset default
 cmake --build --preset default
 ./build/sentry configs/sentry.yaml
 ```
+
+视觉与决策通过 `ipc_socket_path` 指定的 Unix Domain Socket（AF_UNIX SOCK_SEQPACKET）通信，
+默认 `/tmp/rm_sentry/vision.sock`；先启动视觉或决策都可以。
 
 `default` 预设为 Debug，使用 `build/` 和 4 路并行；`release` 预设为 Release，使用
 独立的 `build-release/` 和 8 路并行。需要 CMake 3.21 及以上，可通过 `--parallel N`
@@ -52,8 +53,6 @@ VS Code CMake Tools 检测到 `CMakePresets.json` 时使用预设模式，不显
 `git submodule update --init --recursive`。
 云台动态响应调节使用独立的 `gimbal_mpc_response_test`，支持可调矩形轨迹、内置波形图和
 实测数据导出，见 [MPC 响应测试说明](docs/debugging/gimbal-mpc-response.md)。
-缺少 ROS2 或 `sp_msgs` 时跳过 `sentry`，其余 MPC 目标仍可编译。
-`sp_msgs/` 是独立的 ROS2 消息包，需要先放入 ROS2 工作空间并通过 colcon 构建。
 
 Debug 和 Release 均不会自动编译交互测试或标定工具；需要哪个就构建哪个：
 
@@ -83,7 +82,8 @@ ctest --test-dir build/contracts --output-on-failure
 
 自启入口为 `scripts/deploy/autostart.sh`，其调用 `scripts/deploy/watchdog.sh`，
 两个脚本均按自身位置寻找项目根目录。现有桌面自启项的 `Exec` 需指向新的绝对路径。
-守护脚本默认加载 `~/ros_ws/install/setup.bash`，也可用 `SPVISION_ROS_SETUP` 指定消息工作空间。
+视觉与决策通过配置中的 `ipc_socket_path` 建立 Unix Domain Socket，默认
+`/tmp/rm_sentry/vision.sock`；守护脚本不再加载 ROS 环境。
 
 模型验证结果默认写入 `out/detector_verify/`；本地相机样本收拢至 `out/camera_samples/`。
 原有运行日志保留在 `logs/`。串口配置见 [串口重连说明](docs/serial-hotplug.md)，

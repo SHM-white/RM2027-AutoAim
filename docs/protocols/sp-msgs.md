@@ -1,5 +1,9 @@
 # sp_msgs 消息定义整理
 
+> 2026-12 更新：`sentry` 已移除 ROS2/sp_msgs，视觉—决策改用 `io/uds`
+> （见 [视觉—决策 UDS 接口说明](../vision-nav-decision-interface.md)）。
+> 本文仅作历史消息定义参考，不再参与构建。
+
 ## 项目结构
 
 ```

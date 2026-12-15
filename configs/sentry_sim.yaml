@@ -103,6 +103,7 @@ t_camera2gimbal: [0.1676905700520738, 0.064243414188492484, 0.030404753816238167
 #####-----gimbal参数-----#####
 com_port: "/tmp/rm_sentry_mpc"
 nav_com_port: "/tmp/rm_sentry_nav"
+ipc_socket_path: "/tmp/rm_sentry/vision.sock"
 yaw_kp: 0
 yaw_kd: 0
 pitch_kp: 0

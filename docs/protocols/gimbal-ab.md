@@ -1,5 +1,9 @@
 # 当前 Gimbal AB 协议与自瞄数据来源
 
+> 2026-12 更新：`sentry` 已不再使用 `NavSerial`/`cmd_vel`，视觉—决策改用
+> `io/uds`（见 [视觉—决策 UDS 接口说明](../vision-nav-decision-interface.md)）。
+> 本文的导航串口部分仅作历史参考；云台 AB 帧仍为当前实现。
+
 本页按现有代码整理，用于与电控核对。此次目录整理没有修改协议布局、单位或自瞄输入。
 结构以 [`io/vision_protocol.hpp`](../../io/vision_protocol.hpp) 为准，
 收发实现位于 [`io/gimbal/gimbal.cpp`](../../io/gimbal/gimbal.cpp)。

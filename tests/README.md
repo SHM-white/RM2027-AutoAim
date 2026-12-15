@@ -23,11 +23,9 @@ cmake --build --preset default --target gimbal_test
 | `planning/` | `planner_test` | 合成目标的实车 MPC 跟随 |
 | `planning/` | `gimbal_mpc_response_test` | 可调圆角矩形/单轴参考、TinyMPC 跟随、实机响应波形与 CSV，不依赖 PlotJuggler |
 | `planning/` | `spinning_target_mpc_test` | 模拟小陀螺（3/4 装甲板、长短轴、高低差、变速、横移、弹道提前）轨迹生成、TinyMPC 跟随、俯视动画与波形统计 |
-| `ros2/` | `topic_loop_test` | 自定义消息发布/订阅链路 |
-| `ros2/` | `cmd_vel_publisher_test` | 导航速度话题发布 |
-| `ros2/` | `cmd_vel_subscriber_test` | 导航速度话题接收 |
+| `ros2/` | （已停用） | ROS2 迁移前的历史测试，不再注册目标 |
 
-`ros2/` 的三个目标要求配置 CMake 前先加载 ROS2 和已编译的 `sp_msgs` 工作空间。
+`ros2/` 的旧目标在 UDS 迁移后不再注册；源码保留作历史参考，不要求 ROS2/sp_msgs。
 实时识别可直接使用 `detector_verify --camera --config-path=configs/sentry.yaml`；
 详细选项见 [模型验证说明](../docs/ir-to-onnx.md)。
 

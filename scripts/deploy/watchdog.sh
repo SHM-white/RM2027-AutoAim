@@ -4,14 +4,6 @@ project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$project_root" || exit 1
 target_program="$project_root/build/sentry"
 
-if [ -f /opt/ros/humble/setup.bash ]; then
-    source /opt/ros/humble/setup.bash
-fi
-ros_workspace_setup="${SPVISION_ROS_SETUP:-$HOME/ros_ws/install/setup.bash}"
-if [ -f "$ros_workspace_setup" ]; then
-    source "$ros_workspace_setup"
-fi
-
 if [ ! -x "$target_program" ]; then
     echo "[Watchdog] 找不到可执行程序: $target_program"
     exit 1
