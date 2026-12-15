@@ -55,6 +55,11 @@ OmniScope 遥测已启用：sender=sentry_auto_aim remote=1 local=0 control=1500
   弹速、反馈云台 yaw/pitch 及角速度、MPC 指令 yaw/pitch/速度/加速度、
   yaw/pitch 误差、MPC 求解耗时、目标滤波位置/朝向/转速，以及 detect 分段耗时
   （`detect_pre_ms` / `detect_forward_ms` / `detect_post_ms` / `detect_other_ms`）。
+- EKF 诊断：`ekf_residual_yaw_deg` / `ekf_residual_pitch_deg` /
+  `ekf_residual_distance_m` / `ekf_residual_angle_deg`、`ekf_nis`、`ekf_nees`、
+  `ekf_recent_nis_failure_rate`、`ekf_nis_fail`、`ekf_nees_fail`；目标状态还输出
+  `target_vx/vy/vz`、`target_radius_m`、`target_radius_offset_m`、
+  `target_height_offset_m`、`target_distance_m`。
 - 装甲板原始观测（YOLO 识别后经 PnP 解算到云台坐标系的球坐标，按画面中心距离排序）：
   - `obs_armor_count`：本帧有效观测数量；
   - `obs_armor{i}_yaw_deg` / `obs_armor{i}_pitch_deg` / `obs_armor{i}_distance_m`：

@@ -62,12 +62,16 @@ Eigen::VectorXd ExtendedKalmanFilter::update(
   double nis = residual.transpose() * S.inverse() * residual;
   double nees = (x - x_prior).transpose() * P.inverse() * (x - x_prior);
 
-  if (nis > nis_threshold) nis_count_++, data["nis_fail"] = 1;
-  if (nees > nees_threshold) nees_count_++, data["nees_fail"] = 1;
+  const bool nis_failed = nis > nis_threshold;
+  const bool nees_failed = nees > nees_threshold;
+  if (nis_failed) nis_count_++;
+  if (nees_failed) nees_count_++;
+  data["nis_fail"] = nis_failed ? 1.0 : 0.0;
+  data["nees_fail"] = nees_failed ? 1.0 : 0.0;
   total_count_++;
   last_nis = nis;
 
-  recent_nis_failures.push_back(nis > nis_threshold ? 1 : 0);
+  recent_nis_failures.push_back(nis_failed ? 1 : 0);
 
   if (recent_nis_failures.size() > window_size) {
     recent_nis_failures.pop_front();

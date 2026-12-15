@@ -1055,13 +1055,35 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
       }
       if (target) {
         const auto state = target->ekf_x();
-        if (state.size() >= 8) {
+        if (state.size() >= 11) {
           data["target_x"] = state[0];
           data["target_y"] = state[2];
           data["target_z"] = state[4];
+          data["target_vx"] = state[1];
+          data["target_vy"] = state[3];
+          data["target_vz"] = state[5];
           data["target_yaw_deg"] = state[6] * degrees;
           data["target_spin_rad_s"] = state[7];
+          data["target_radius_m"] = state[8];
+          data["target_radius_offset_m"] = state[9];
+          data["target_height_offset_m"] = state[10];
+          data["target_distance_m"] =
+            std::sqrt(state[0] * state[0] + state[2] * state[2] + state[4] * state[4]);
         }
+        const auto & ekf_data = target->ekf().data;
+        const auto ekf_value = [&](const char * key) {
+          const auto it = ekf_data.find(key);
+          return it != ekf_data.end() ? it->second : 0.0;
+        };
+        data["ekf_residual_yaw_deg"] = ekf_value("residual_yaw") * degrees;
+        data["ekf_residual_pitch_deg"] = ekf_value("residual_pitch") * degrees;
+        data["ekf_residual_distance_m"] = ekf_value("residual_distance");
+        data["ekf_residual_angle_deg"] = ekf_value("residual_angle") * degrees;
+        data["ekf_nis"] = ekf_value("nis");
+        data["ekf_nees"] = ekf_value("nees");
+        data["ekf_recent_nis_failure_rate"] = ekf_value("recent_nis_failures");
+        data["ekf_nis_fail"] = ekf_value("nis_fail");
+        data["ekf_nees_fail"] = ekf_value("nees_fail");
       }
       if (detect_timing) {
         const auto & profile = yolo.timing();
