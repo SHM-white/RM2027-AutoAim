@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -472,6 +473,336 @@ void draw_directions(cv::Mat & canvas, const std::optional<Eigen::Quaterniond> &
   text(canvas, control_status, 990, 986, command_color, 0.5);
 }
 
+struct GuiSnapshot
+{
+  cv::Mat image;
+  std::list<auto_aim::Armor> detections;
+  std::optional<auto_aim::Target> target;
+  PlanView view;
+  std::optional<io::GimbalFeedback> feedback;
+  std::optional<Eigen::Quaterniond> image_q;
+  std::optional<Eigen::Quaterniond> armor_q;
+  bool pose_valid = false;
+  double speed = 0;
+  double board_speed = 0;
+  bool use_default = false;
+  double fps = 0;
+  double detection_ms = 0;
+  double tracker_ms = 0;
+  double read_age = 0;
+  double image_age = 0;
+  std::string tracker_state;
+  auto_aim::DetectionTiming detect_profile;
+  Clock::time_point snapshot_time{};
+};
+
+// All HighGUI drawing/window operations live on this thread. The vision loop only
+// publishes the latest immutable snapshot, so slow rendering never blocks detection,
+// tracking or control.
+class GuiWorker
+{
+public:
+  GuiWorker(const std::string & config_path, bool enable_control, bool detect_timing)
+  : enable_control_(enable_control),
+    detect_timing_(detect_timing),
+    window_(enable_control ? "Auto aim MPC - FOLLOW / NO FIRE" : "Auto aim MPC - RX ONLY"),
+    projection_(YAML::LoadFile(config_path)),
+    solver_(config_path),
+    timing_panel_(detect_timing)
+  {
+    const auto yaml = YAML::LoadFile(config_path);
+    yaw_offset_ = yaml["yaw_offset"].as<double>();
+    pitch_offset_ = yaml["pitch_offset"].as<double>();
+    thread_ = std::thread([this] { run(); });
+  }
+
+  ~GuiWorker() { stop(); }
+
+  void publish(GuiSnapshot && snapshot)
+  {
+    std::optional<GuiSnapshot> stale;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stale.swap(latest_);
+      latest_.emplace(std::move(snapshot));
+      ++latest_seq_;
+    }
+    condition_.notify_one();
+  }
+
+  bool should_exit() const { return exit_requested_.load(); }
+  const std::string & exit_reason() const { return exit_reason_; }
+
+  void stop()
+  {
+    quit_ = true;
+    condition_.notify_all();
+    if (thread_.joinable()) thread_.join();
+  }
+
+private:
+  void fail(const std::string & reason)
+  {
+    exit_reason_ = reason;
+    exit_requested_ = true;
+    tools::logger()->error("{}", reason);
+  }
+
+  void run()
+  {
+    try {
+      cv::namedWindow(window_, cv::WINDOW_NORMAL);
+      cv::resizeWindow(window_, 1280, 800);
+      window_created_ = true;
+
+      uint64_t rendered_seq = 0;
+      while (!quit_) {
+        std::optional<GuiSnapshot> snapshot;
+        {
+          std::unique_lock<std::mutex> lock(mutex_);
+          condition_.wait_for(lock, 20ms, [&] {
+            return quit_.load() || latest_seq_ != rendered_seq;
+          });
+          if (quit_) break;
+          if (latest_ && latest_seq_ != rendered_seq) {
+            snapshot.emplace(std::move(*latest_));
+            latest_.reset();
+            rendered_seq = latest_seq_;
+          }
+        }
+
+        if (snapshot) render(*snapshot);
+
+        const int key = cv::waitKey(1);
+        if (key == 't' || key == 'T') timing_panel_.toggle();
+        if (key == 'r' || key == 'R') timing_panel_.reset();
+        if (key == 'q' || key == 'Q' || key == 27) {
+          exit_reason_ = key == 27 ? "Esc key" : "q / Q key";
+          exit_requested_ = true;
+          break;
+        }
+
+        const auto now = Clock::now();
+        if (window_query_enabled_ && now - last_window_check_ >= 100ms) {
+          last_window_check_ = now;
+          try {
+            // GTK can return -1 for WND_PROP_VISIBLE even while the window is open.
+            // AUTOSIZE describes window existence without treating an unmapped/minimized
+            // window as closed. Arm closure detection only after a successful query.
+            const double autosize = cv::getWindowProperty(window_, cv::WND_PROP_AUTOSIZE);
+            if (std::isfinite(autosize) && autosize >= 0) {
+              window_observed_ = true;
+            } else if (window_observed_) {
+              window_closed_ = true;
+              exit_reason_ = "GUI window closed";
+              exit_requested_ = true;
+              break;
+            } else {
+              window_query_enabled_ = false;
+              tools::logger()->warn(
+                "HighGUI 不支持窗口状态查询（返回 {}），继续运行；请按 q / Esc 或 Ctrl+C 退出", autosize);
+            }
+          } catch (const cv::Exception & e) {
+            if (window_observed_) {
+              window_closed_ = true;
+              exit_reason_ = "GUI window closed (window query unavailable after creation)";
+              exit_requested_ = true;
+              break;
+            }
+            window_query_enabled_ = false;
+            tools::logger()->warn(
+              "HighGUI 窗口状态查询不可用，继续运行；请按 q / Esc 或 Ctrl+C 退出：{}", e.what());
+          }
+        }
+      }
+    } catch (const std::exception & e) {
+      fail(std::string("GUI error: ") + e.what());
+    }
+
+    timing_panel_.close();
+    if (window_created_ && !window_closed_) {
+      try {
+        cv::destroyWindow(window_);
+      } catch (const cv::Exception &) {
+      }
+    }
+  }
+
+  void render(GuiSnapshot & snapshot)
+  {
+    const cv::Size canvas_size(1600, 1000);
+    const cv::Scalar canvas_background(24, 25, 30);
+
+    std::optional<Eigen::Quaterniond> raw_q, raw_direction, command_q, pipeline_q;
+    if (snapshot.pose_valid && snapshot.image_q) {
+      solver_.set_R_gimbal2world(*snapshot.image_q);
+      pipeline_q = Eigen::Quaterniond(solver_.R_gimbal2world());
+    }
+    if (snapshot.feedback) {
+      raw_q = snapshot.feedback->q;
+      if (eulers(*raw_q)) raw_direction = projection_.raw_in_gimbal_world(*raw_q);
+    }
+    if (snapshot.view.plan.control && snapshot.view.trace)
+      command_q = from_ypr(snapshot.view.plan.yaw, snapshot.view.plan.pitch);
+
+    if (canvas_.empty()) canvas_.create(canvas_size, CV_8UC3);
+    canvas_.setTo(canvas_background);
+    text(canvas_, fmt::format("AUTO AIM: CAMERA -> DETECTION -> TRACKER -> MPC | {} | q / Esc exit",
+      enable_control_ ? "FOLLOW / FIRE OFF" : "RX ONLY"),
+      16, 29, command_color, 0.65);
+    const cv::Mat & image = snapshot.image;
+    const double scale = std::min(960.0 / image.cols, 720.0 / image.rows);
+    const cv::Size preview_size(
+      std::max(1, cvRound(image.cols * scale)), std::max(1, cvRound(image.rows * scale)));
+    const cv::Rect preview_area(10 + (960 - preview_size.width) / 2,
+      48 + (720 - preview_size.height) / 2, preview_size.width, preview_size.height);
+    cv::Mat preview = canvas_(preview_area);
+    if (enable_control_) {
+      image.copyTo(drawing_);
+      draw_camera(drawing_, image.size(), snapshot.detections, snapshot.target, solver_, projection_,
+        snapshot.view, snapshot.pose_valid);
+      cv::resize(drawing_, resized_, preview_size, 0, 0, cv::INTER_AREA);
+      resized_.copyTo(preview);
+    } else {
+      cv::resize(image, preview, preview_size, 0, 0, cv::INTER_LINEAR);
+      draw_camera(preview, image.size(), snapshot.detections, snapshot.target, solver_, projection_,
+        snapshot.view, snapshot.pose_valid);
+    }
+
+    const auto now = snapshot.snapshot_time;
+    text(canvas_,
+      fmt::format("{:.1f} FPS | detect {:.1f} ms | track {:.1f} ms | read age {:.1f} ms | image age {:.1f} ms",
+        snapshot.fps, snapshot.detection_ms, snapshot.tracker_ms, snapshot.read_age, snapshot.image_age),
+      22, 73, cv::Scalar(255, 255, 255), 0.55);
+    const auto & detect_profile = snapshot.detect_profile;
+    if (detect_timing_ && detect_profile.valid) {
+      text(canvas_,
+        fmt::format("pre {:.2f} | forward {:.2f} | post {:.2f} | other {:.2f} ms | T timing / R reset",
+          detect_profile.preprocessing_ms(), detect_profile.ms(auto_aim::DetectStage::forward),
+          detect_profile.postprocessing_ms(), detect_profile.ms(auto_aim::DetectStage::other)),
+        22, 96, cv::Scalar(255, 255, 255), 0.49);
+      timing_panel_.add(detect_profile);
+    }
+    text(canvas_, "Blue detection | Green track | Yellow aim prediction | Magenta MPC / command", 18, 795,
+      foreground, 0.53);
+    text(canvas_, fmt::format("TX fire request: {}", snapshot.view.tx_fire_request ? "YES" : "NO"), 18, 768,
+      snapshot.view.tx_fire_request ? command_color : muted, 0.58);
+    text(canvas_,
+      fmt::format("Feedback: {} | matched pose: {} | mode: {}",
+        snapshot.feedback ? "LIVE" : "MISSING", snapshot.pose_valid ? "YES" : "NO",
+        snapshot.feedback ? gimbal_string(snapshot.feedback->mode) : "N/A"),
+      990, 58, snapshot.pose_valid ? tracked_color : reference_color, 0.52);
+
+    draw_pose(canvas_, 90, "RECEIVED RAW q (latest AB packet, body -> world)", raw_q, feedback_color);
+    if (snapshot.feedback)
+      text(canvas_,
+        fmt::format("|q| {:.6f} | age {:.1f} ms | packet Y/P {:+.2f}/{:+.2f}",
+          snapshot.feedback->q.norm(),
+          std::chrono::duration<double, std::milli>(now - snapshot.feedback->received).count(),
+          snapshot.feedback->state.yaw * degrees, snapshot.feedback->state.pitch * degrees),
+        990, 162, muted, 0.49);
+    draw_pose(canvas_, 192, "PIPELINE @ IMAGE (yaw/pitch source, roll = 0)", pipeline_q, foreground);
+    draw_pose(canvas_, 282, "DESIRED GIMBAL q (MPC command; roll = 0)", command_q, command_color);
+    if (command_q && snapshot.feedback) {
+      text(canvas_,
+        fmt::format("CMD - packet Y/P: {:+.2f} / {:+.2f} deg",
+          std::remainder(snapshot.view.plan.yaw - snapshot.feedback->state.yaw, 2 * CV_PI) * degrees,
+          std::remainder(snapshot.view.plan.pitch - snapshot.feedback->state.pitch, 2 * CV_PI) * degrees),
+        990, 354);
+      text(canvas_,
+        fmt::format("CMD vel Y/P {:+.2f}/{:+.2f} deg/s | planned fire {}",
+          snapshot.view.plan.yaw_vel * degrees, snapshot.view.plan.pitch_vel * degrees,
+          snapshot.view.plan.fire ? "YES" : "NO"),
+        990, 378, command_color, 0.49);
+    }
+    draw_pose(canvas_, 414, "OBSERVED ARMOR q (PnP + yaw fit, armor -> world)", snapshot.armor_q, tracked_color);
+    if (snapshot.target) {
+      const auto state = snapshot.target->ekf_x();
+      text(canvas_,
+        fmt::format("Target {} | tracker {} | detections {}",
+          auto_aim::ARMOR_NAMES.at(snapshot.target->name), snapshot.tracker_state,
+          snapshot.detections.size()),
+        990, 492);
+      text(canvas_,
+        fmt::format("Filtered center XYZ {:+.3f} / {:+.3f} / {:+.3f} m",
+          state[0], state[2], state[4]), 990, 516);
+      text(canvas_,
+        fmt::format("Filtered heading {:+.2f} deg | spin {:+.2f} rad/s",
+          state[6] * degrees, state[7]), 990, 540);
+    } else {
+      text(canvas_,
+        fmt::format("Target N/A | tracker {} | detections {}",
+          snapshot.pose_valid ? snapshot.tracker_state : "WAIT FOR POSE", snapshot.detections.size()),
+        990, 492, muted);
+    }
+    text(canvas_,
+      fmt::format("Bullet speed {:.2f} m/s [{}] | board {:.2f}", snapshot.speed,
+        snapshot.use_default ? "CONFIG DEFAULT" : "BOARD", snapshot.board_speed),
+      990, 576, snapshot.use_default ? reference_color : foreground, 0.51);
+    if (snapshot.view.trace)
+      text(canvas_,
+        fmt::format("Fly time {:.3f} s | source age {:.1f} ms | MPC {:.1f} ms",
+          snapshot.view.trace->fly_time,
+          std::chrono::duration<double, std::milli>(now - snapshot.view.source_time).count(),
+          snapshot.view.solve_ms),
+        990, 600, muted, 0.49);
+    text(canvas_, snapshot.view.status.substr(0, 68), 990, 630,
+      command_q ? tracked_color : reference_color, 0.49);
+    text(canvas_,
+      fmt::format("Configured offsets Y/P {:+.2f} / {:+.2f} deg", yaw_offset_, pitch_offset_),
+      990, 654, muted, 0.49);
+    const auto raw_angles = raw_direction ? eulers(*raw_direction) : std::nullopt;
+    draw_curve(canvas_, {10, 815, 475, 180}, snapshot.view, 0, "Yaw: REF / MPC / RX",
+      raw_angles ? std::optional<double>((*raw_angles)[0]) : std::nullopt);
+    draw_curve(canvas_, {495, 815, 475, 180}, snapshot.view, 2, "Pitch: REF / MPC / RX",
+      raw_angles ? std::optional<double>((*raw_angles)[1]) : std::nullopt);
+    draw_directions(canvas_, raw_direction, command_q, snapshot.armor_q, snapshot.view.control_status);
+    timing_panel_.show();
+    cv::imshow(window_, canvas_);
+  }
+
+  static std::string gimbal_string(io::GimbalMode mode)
+  {
+    switch (mode) {
+      case io::GimbalMode::AUTO_AIM:
+        return "AUTO_AIM";
+      case io::GimbalMode::SMALL_BUFF:
+        return "SMALL_BUFF";
+      case io::GimbalMode::BIG_BUFF:
+        return "BIG_BUFF";
+      case io::GimbalMode::IDLE:
+        return "IDLE";
+      default:
+        return "INVALID";
+    }
+  }
+
+  const bool enable_control_;
+  const bool detect_timing_;
+  const std::string window_;
+  Projection projection_;
+  auto_aim::Solver solver_;
+  DetectionTimingPanel timing_panel_;
+  double yaw_offset_ = 0;
+  double pitch_offset_ = 0;
+
+  cv::Mat canvas_, drawing_, resized_;
+  bool window_created_ = false;
+  bool window_query_enabled_ = true;
+  bool window_observed_ = false;
+  bool window_closed_ = false;
+  Clock::time_point last_window_check_{};
+
+  std::atomic<bool> quit_ = false;
+  std::atomic<bool> exit_requested_ = false;
+  std::string exit_reason_;
+  std::mutex mutex_;
+  std::condition_variable condition_;
+  std::optional<GuiSnapshot> latest_;
+  uint64_t latest_seq_ = 0;
+  std::thread thread_;
+};
+
 int run(const std::string & config_path, bool enable_control, bool detect_timing, bool headless,
         bool allow_unlit, bool record, double record_fps)
 {
@@ -479,7 +810,6 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   const double default_speed = yaml["default_bullet_speed"].as<double>();
   if (!std::isfinite(default_speed) || default_speed < 10 || default_speed > 25)
     throw std::runtime_error("default_bullet_speed must be within 10..25 m/s for this MPC planner");
-  const Projection projection(yaml);
   tools::Exiter exiter;
   // Only the opt-in planning worker can send; no IMU forwarding or navigation callbacks.
   io::Gimbal gimbal(config_path);
@@ -487,7 +817,6 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     ? io::CameraFramePolicy::keep_queued : io::CameraFramePolicy::keep_latest);
   auto_aim::YOLO yolo(config_path, false);
   yolo.set_timing_enabled(detect_timing);
-  DetectionTimingPanel timing_panel(detect_timing && !headless);
   auto_aim::Solver solver(config_path);
   auto tracker = std::make_unique<auto_aim::Tracker>(config_path, solver);
   tracker->set_allow_unlit(allow_unlit);
@@ -506,28 +835,20 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   if (detect_timing && !headless)
     tools::logger()->info("detect 分段计时已开启：T 显示/隐藏计时窗口，R 清除最近 60 帧统计");
 
-  const std::string window = enable_control ? "Auto aim MPC - FOLLOW / NO FIRE" : "Auto aim MPC - RX ONLY";
-  if (!headless) {
-    cv::namedWindow(window, cv::WINDOW_NORMAL);
-    cv::resizeWindow(window, 1280, 800);
-  }
-  const cv::Size canvas_size(1600, 1000);
-  const cv::Scalar canvas_background(24, 25, 30);
-  cv::Mat preview_canvas;
-  if (!headless && !enable_control) preview_canvas.create(canvas_size, CV_8UC3);
+  std::unique_ptr<GuiWorker> gui;
+  if (!headless)
+    gui = std::make_unique<GuiWorker>(config_path, enable_control, detect_timing);
+
   cv::Mat image;
   Clock::time_point image_time;
   int frame_count = 0;
   int fps_frames = 0;
   auto fps_window_start = Clock::now();
   bool had_pose = false;
-  bool window_query_enabled = true;
-  bool window_observed = false;
-  bool window_closed = false;
   std::string exit_reason = "SIGINT / Ctrl+C";
   auto previous_frame = Clock::now();
 
-  while (!exiter.exit()) {
+  while (!exiter.exit() && (!gui || !gui->should_exit())) {
     camera.read(image, image_time);
     const auto frame_read = Clock::now();
     if (image.empty()) continue;
@@ -536,13 +857,12 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     const bool pose_valid = image_q.has_value() && feedback.has_value();
     if (recorder && pose_valid && image_q) recorder->record(image, *image_q, image_time);
     const auto detection_start = Clock::now();
-    const auto detections = yolo.detect(image, frame_count++);
+    auto detections = yolo.detect(image, frame_count++);
     const auto tracking_start = Clock::now();
     std::optional<auto_aim::Target> target;
-    std::optional<Eigen::Quaterniond> armor_q, pipeline_q;
+    std::optional<Eigen::Quaterniond> armor_q;
     if (pose_valid) {
       solver.set_R_gimbal2world(*image_q);
-      pipeline_q = Eigen::Quaterniond(solver.R_gimbal2world());
       auto armors = detections;
       const auto targets = tracker->track(armors, image_time);
       if (!targets.empty()) {
@@ -563,24 +883,10 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     const double board_speed = feedback ? feedback->state.bullet_speed : 0;
     const bool use_default = !std::isfinite(board_speed) || board_speed < 10 || board_speed > 25;
     const double speed = use_default ? default_speed : board_speed;
-    worker.submit(target, image_time, pose_valid, tracker->state() == "tracking", speed,
+    const std::string tracker_state = tracker->state();
+    worker.submit(target, image_time, pose_valid, tracker_state == "tracking", speed,
       feedback ? feedback->generation : 0);
     const auto tracking_finish = Clock::now();
-    auto view = worker.view();
-    if (!pose_valid || !target || view.source_time == Clock::time_point{} ||
-        Clock::now() - view.source_time > 250ms) {
-      view.plan = {};
-      view.trace.reset();
-      view.status = !pose_valid ? "No image-matched pose: planning paused" :
-        (!target ? "No tracked target" : "Waiting for a fresh MPC result");
-    }
-    std::optional<Eigen::Quaterniond> raw_q, raw_direction, command_q;
-    if (feedback) {
-      raw_q = feedback->q;
-      if (eulers(*raw_q)) raw_direction = projection.raw_in_gimbal_world(*raw_q);
-    }
-    if (view.plan.control && view.trace)
-      command_q = from_ypr(view.plan.yaw, view.plan.pitch);
 
     if (headless) {
       ++fps_frames;
@@ -601,138 +907,48 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
       continue;
     }
 
-    cv::Mat canvas = enable_control ? cv::Mat(canvas_size, CV_8UC3) : preview_canvas;
-    canvas.setTo(canvas_background);
-    text(canvas, fmt::format("AUTO AIM: CAMERA -> DETECTION -> TRACKER -> MPC | {} | q / Esc exit",
-      enable_control ? "FOLLOW / FIRE OFF" : "RX ONLY"),
-      16, 29, command_color, 0.65);
-    const double scale = std::min(960.0 / image.cols, 720.0 / image.rows);
-    const cv::Size preview_size(
-      std::max(1, cvRound(image.cols * scale)), std::max(1, cvRound(image.rows * scale)));
-    const cv::Rect preview_area(10 + (960 - preview_size.width) / 2,
-      48 + (720 - preview_size.height) / 2, preview_size.width, preview_size.height);
-    cv::Mat preview = canvas(preview_area);
-    cv::Mat drawing = enable_control ? image.clone() : preview;
-    if (!enable_control) cv::resize(image, drawing, preview_size, 0, 0, cv::INTER_LINEAR);
-    draw_camera(drawing, image.size(), detections, target, solver, projection, view, pose_valid);
-    if (enable_control) {
-      cv::Mat resized;
-      cv::resize(drawing, resized, preview_size, 0, 0, cv::INTER_AREA);
-      resized.copyTo(preview);
+    auto view = worker.view();
+    const auto snapshot_time = Clock::now();
+    if (!pose_valid || !target || view.source_time == Clock::time_point{} ||
+        snapshot_time - view.source_time > 250ms) {
+      view.plan = {};
+      view.trace.reset();
+      view.status = !pose_valid ? "No image-matched pose: planning paused" :
+        (!target ? "No tracked target" : "Waiting for a fresh MPC result");
     }
-    const auto now = Clock::now();
-    const double frame_seconds = std::chrono::duration<double>(now - previous_frame).count();
-    previous_frame = now;
-    const double detection_ms = std::chrono::duration<double, std::milli>(tracking_start - detection_start).count();
-    const double tracker_ms = std::chrono::duration<double, std::milli>(tracking_finish - tracking_start).count();
-    const double image_age = std::chrono::duration<double, std::milli>(now - image_time).count();
-    const double read_age = std::chrono::duration<double, std::milli>(frame_read - image_time).count();
-    text(canvas, fmt::format("{:.1f} FPS | detect {:.1f} ms | track {:.1f} ms | read age {:.1f} ms | image age {:.1f} ms",
-      frame_seconds > 0 ? 1 / frame_seconds : 0, detection_ms, tracker_ms, read_age, image_age), 22, 73,
-      cv::Scalar(255, 255, 255), 0.55);
-    const auto & detect_profile = yolo.timing();
-    if (detect_timing && detect_profile.valid) {
-      text(canvas, fmt::format("pre {:.2f} | forward {:.2f} | post {:.2f} | other {:.2f} ms | T timing / R reset",
-        detect_profile.preprocessing_ms(), detect_profile.ms(auto_aim::DetectStage::forward),
-        detect_profile.postprocessing_ms(), detect_profile.ms(auto_aim::DetectStage::other)),
-        22, 96, cv::Scalar(255, 255, 255), 0.49);
-      timing_panel.add(detect_profile);
-    }
-    text(canvas, "Blue detection | Green track | Yellow aim prediction | Magenta MPC / command", 18, 795,
-      foreground, 0.53);
-    text(canvas, fmt::format("TX fire request: {}", view.tx_fire_request ? "YES" : "NO"), 18, 768,
-      view.tx_fire_request ? command_color : muted, 0.58);
-    text(canvas, fmt::format("Feedback: {} | matched pose: {} | mode: {}", feedback ? "LIVE" : "MISSING",
-      pose_valid ? "YES" : "NO", feedback ? gimbal.str(feedback->mode) : "N/A"), 990, 58,
-      pose_valid ? tracked_color : reference_color, 0.52);
 
-    draw_pose(canvas, 90, "RECEIVED RAW q (latest AB packet, body -> world)", raw_q, feedback_color);
-    if (feedback)
-      text(canvas, fmt::format("|q| {:.6f} | age {:.1f} ms | packet Y/P {:+.2f}/{:+.2f}",
-        feedback->q.norm(), std::chrono::duration<double, std::milli>(now - feedback->received).count(),
-        feedback->state.yaw * degrees, feedback->state.pitch * degrees), 990, 162, muted, 0.49);
-    draw_pose(canvas, 192, "PIPELINE @ IMAGE (yaw/pitch source, roll = 0)", pipeline_q, foreground);
-    draw_pose(canvas, 282, "DESIRED GIMBAL q (MPC command; roll = 0)", command_q, command_color);
-    if (command_q && feedback) {
-      text(canvas, fmt::format("CMD - packet Y/P: {:+.2f} / {:+.2f} deg",
-        std::remainder(view.plan.yaw - feedback->state.yaw, 2 * CV_PI) * degrees,
-        std::remainder(view.plan.pitch - feedback->state.pitch, 2 * CV_PI) * degrees), 990, 354);
-      text(canvas, fmt::format("CMD vel Y/P {:+.2f}/{:+.2f} deg/s | planned fire {}",
-        view.plan.yaw_vel * degrees, view.plan.pitch_vel * degrees, view.plan.fire ? "YES" : "NO"),
-        990, 378, command_color, 0.49);
-    }
-    draw_pose(canvas, 414, "OBSERVED ARMOR q (PnP + yaw fit, armor -> world)", armor_q, tracked_color);
-    if (target) {
-      const auto state = target->ekf_x();
-      text(canvas, fmt::format("Target {} | tracker {} | detections {}",
-        auto_aim::ARMOR_NAMES.at(target->name), tracker->state(), detections.size()), 990, 492);
-      text(canvas, fmt::format("Filtered center XYZ {:+.3f} / {:+.3f} / {:+.3f} m",
-        state[0], state[2], state[4]), 990, 516);
-      text(canvas, fmt::format("Filtered heading {:+.2f} deg | spin {:+.2f} rad/s",
-        state[6] * degrees, state[7]), 990, 540);
-    } else {
-      text(canvas, fmt::format("Target N/A | tracker {} | detections {}",
-        pose_valid ? tracker->state() : "WAIT FOR POSE", detections.size()), 990, 492, muted);
-    }
-    text(canvas, fmt::format("Bullet speed {:.2f} m/s [{}] | board {:.2f}", speed,
-      use_default ? "CONFIG DEFAULT" : "BOARD", board_speed), 990, 576,
-      use_default ? reference_color : foreground, 0.51);
-    if (view.trace)
-      text(canvas, fmt::format("Fly time {:.3f} s | source age {:.1f} ms | MPC {:.1f} ms",
-        view.trace->fly_time, std::chrono::duration<double, std::milli>(now - view.source_time).count(),
-        view.solve_ms),
-        990, 600, muted, 0.49);
-    text(canvas, view.status.substr(0, 68), 990, 630, command_q ? tracked_color : reference_color, 0.49);
-    text(canvas, fmt::format("Configured offsets Y/P {:+.2f} / {:+.2f} deg",
-      yaml["yaw_offset"].as<double>(), yaml["pitch_offset"].as<double>()), 990, 654, muted, 0.49);
-    const auto raw_angles = raw_direction ? eulers(*raw_direction) : std::nullopt;
-    draw_curve(canvas, {10, 815, 475, 180}, view, 0, "Yaw: REF / MPC / RX",
-      raw_angles ? std::optional<double>((*raw_angles)[0]) : std::nullopt);
-    draw_curve(canvas, {495, 815, 475, 180}, view, 2, "Pitch: REF / MPC / RX",
-      raw_angles ? std::optional<double>((*raw_angles)[1]) : std::nullopt);
-    draw_directions(canvas, raw_direction, command_q, armor_q, view.control_status);
-    timing_panel.show();
-    cv::imshow(window, canvas);
-    const int key = cv::waitKey(1);
-    if (key == 't' || key == 'T') timing_panel.toggle();
-    if (key == 'r' || key == 'R') timing_panel.reset();
-    if (key == 'q' || key == 'Q' || key == 27) {
-      exit_reason = key == 27 ? "Esc key" : "q / Q key";
-      break;
-    }
-    if (window_query_enabled) {
-      try {
-        // GTK can return -1 for WND_PROP_VISIBLE even while the window is open.
-        // AUTOSIZE describes window existence without treating an unmapped/minimized
-        // window as closed. Arm closure detection only after a successful query.
-        const double autosize = cv::getWindowProperty(window, cv::WND_PROP_AUTOSIZE);
-        if (std::isfinite(autosize) && autosize >= 0) {
-          window_observed = true;
-        } else if (window_observed) {
-          window_closed = true;
-          exit_reason = "GUI window closed";
-          break;
-        } else {
-          window_query_enabled = false;
-          tools::logger()->warn(
-            "HighGUI 不支持窗口状态查询（返回 {}），继续运行；请按 q / Esc 或 Ctrl+C 退出", autosize);
-        }
-      } catch (const cv::Exception & e) {
-        if (window_observed) {
-          window_closed = true;
-          exit_reason = "GUI window closed (window query unavailable after creation)";
-          break;
-        }
-        window_query_enabled = false;
-        tools::logger()->warn(
-          "HighGUI 窗口状态查询不可用，继续运行；请按 q / Esc 或 Ctrl+C 退出：{}", e.what());
-      }
-    }
+    const double frame_seconds = std::chrono::duration<double>(snapshot_time - previous_frame).count();
+    previous_frame = snapshot_time;
+    GuiSnapshot snapshot;
+    snapshot.image = image;
+    snapshot.detections = std::move(detections);
+    snapshot.target = std::move(target);
+    snapshot.view = std::move(view);
+    snapshot.feedback = feedback;
+    snapshot.image_q = image_q;
+    snapshot.armor_q = armor_q;
+    snapshot.pose_valid = pose_valid;
+    snapshot.speed = speed;
+    snapshot.board_speed = board_speed;
+    snapshot.use_default = use_default;
+    snapshot.fps = frame_seconds > 0 ? 1 / frame_seconds : 0;
+    snapshot.detection_ms = std::chrono::duration<double, std::milli>(
+      tracking_start - detection_start).count();
+    snapshot.tracker_ms = std::chrono::duration<double, std::milli>(
+      tracking_finish - tracking_start).count();
+    snapshot.read_age = std::chrono::duration<double, std::milli>(frame_read - image_time).count();
+    snapshot.image_age = std::chrono::duration<double, std::milli>(snapshot_time - image_time).count();
+    snapshot.tracker_state = tracker_state;
+    if (detect_timing) snapshot.detect_profile = yolo.timing();
+    snapshot.snapshot_time = snapshot_time;
+    gui->publish(std::move(snapshot));
+  }
+  if (gui) {
+    gui->stop();
+    if (gui->should_exit()) exit_reason = gui->exit_reason();
   }
   worker.stop();
-  timing_panel.close();
   tools::logger()->info("自瞄可视化正常退出：{}，已处理 {} 帧", exit_reason, frame_count);
-  if (!headless && !window_closed) cv::destroyWindow(window);
   return 0;
 }
 }  // namespace
