@@ -58,6 +58,7 @@ camera_matrix: [1728.4999981630451, 0.0, 719.5, 0.0, 1728.4999981630451, 539.5, 
 distort_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
 R_camera2gimbal: [0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0]
 t_camera2gimbal: [0.165, 0.0, 0.034999999999999976]
+t_muzzle2gimbal: [0.3, 0.0, 0.0]
 com_port: /tmp/rm_sentry_mpc
 nav_com_port: /dev/ttyUSB1
 ipc_socket_path: /tmp/rm_sentry/vision.sock

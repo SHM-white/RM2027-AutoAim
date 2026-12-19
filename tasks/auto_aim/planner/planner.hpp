@@ -59,6 +59,7 @@ private:
   bool auto_fire_;
   double low_speed_delay_time_, high_speed_delay_time_, decision_speed_;
   double default_bullet_speed_;
+  Eigen::Vector3d t_muzzle2gimbal_ = Eigen::Vector3d::Zero();
   bool collect_trace_;
   std::optional<PlannerTrace> trace_;
 

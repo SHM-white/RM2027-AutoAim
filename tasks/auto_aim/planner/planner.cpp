@@ -28,6 +28,13 @@ Planner::Planner(const std::string & config_path, bool collect_trace)
   if (!std::isfinite(default_bullet_speed_) || default_bullet_speed_ < 10 ||
       default_bullet_speed_ > 25)
     throw std::runtime_error("default_bullet_speed must be within 10..25 m/s for this MPC planner");
+  if (yaml["t_muzzle2gimbal"]) {
+    auto m = yaml["t_muzzle2gimbal"].as<std::vector<double>>();
+    if (m.size() != 3) {
+      throw std::runtime_error("t_muzzle2gimbal must have 3 elements [x, y, z] in meters");
+    }
+    t_muzzle2gimbal_ = Eigen::Vector3d(m[0], m[1], m[2]);
+  }
 
   setup_yaw_solver(config_path);
   setup_pitch_solver(config_path);
@@ -51,7 +58,10 @@ Plan Planner::plan(Target target, double bullet_speed)
       xyz = xyza.head<3>();
     }
   }
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
+  const double horiz_dist =
+    std::sqrt(std::max(0.0, min_dist * min_dist - t_muzzle2gimbal_.y() * t_muzzle2gimbal_.y()));
+  auto bullet_traj = tools::Trajectory(
+    bullet_speed, horiz_dist, xyz.z(), t_muzzle2gimbal_.x(), t_muzzle2gimbal_.z());
   if (bullet_traj.unsolvable) return {false};
   target.predict(bullet_traj.fly_time);
 
@@ -197,7 +207,13 @@ Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, double bullet_sp
   debug_xyza = Eigen::Vector4d(xyz.x(), xyz.y(), xyz.z(), yaw);
 
   auto azim = std::atan2(xyz.y(), xyz.x());
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
+  if (std::abs(t_muzzle2gimbal_.y()) > 1e-6 && min_dist > std::abs(t_muzzle2gimbal_.y())) {
+    azim -= std::asin(t_muzzle2gimbal_.y() / min_dist);
+  }
+  const double horiz_dist =
+    std::sqrt(std::max(0.0, min_dist * min_dist - t_muzzle2gimbal_.y() * t_muzzle2gimbal_.y()));
+  auto bullet_traj = tools::Trajectory(
+    bullet_speed, horiz_dist, xyz.z(), t_muzzle2gimbal_.x(), t_muzzle2gimbal_.z());
   if (bullet_traj.unsolvable) throw std::runtime_error("Unsolvable bullet trajectory!");
 
   return {tools::limit_rad(azim + yaw_offset_), -bullet_traj.pitch - pitch_offset_};
