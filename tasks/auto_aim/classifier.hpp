@@ -23,11 +23,13 @@ public:
   std::string inference_graph();
 
 private:
+  std::string model_path_;
   cv::dnn::Net net_;
   bool opencv_forwarded_ = false;
 #ifdef SPVISION_WITH_OPENVINO
   ov::Core core_;
   ov::CompiledModel compiled_model_;
+  ov::InferRequest infer_request_;
 #endif
 };
 

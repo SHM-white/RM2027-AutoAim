@@ -1469,6 +1469,8 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
 
 int main(int argc, char * argv[])
 {
+  if (cv::getNumThreads() > 2) cv::setNumThreads(2);
+
   cv::CommandLineParser cli(argc, argv, keys);
   if (cli.has("help")) {
     cli.printMessage();

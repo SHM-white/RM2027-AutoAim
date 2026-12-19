@@ -67,10 +67,10 @@ pitch_kp: 0
 pitch_kd: 0
 default_bullet_speed: 15.0
 fire_thresh: 0.012
-max_yaw_acc: 30
+max_yaw_acc: 20
 Q_yaw: [9e6, 0]
 R_yaw: [1]
-max_pitch_acc: 30
+max_pitch_acc: 20
 Q_pitch: [9e6, 0]
 R_pitch: [1]
 model: assets/yolo11_buff_int8.xml
