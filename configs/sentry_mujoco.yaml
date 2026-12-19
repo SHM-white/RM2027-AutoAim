@@ -2,9 +2,9 @@ enemy_color: red
 classify_model: assets/tiny_resnet.onnx
 device: CPU
 min_confidence: 0.6
-yolo_name: yolov5
+yolo_name: yolov8
 yolov5_trt_model_path: assets/0708_fp16.engine
-class_num: 38
+class_num: 2
 use_traditional: true
 roi: {x: 420, y: 50, width: 600, height: 600}
 use_roi: false
@@ -43,8 +43,8 @@ pitch_offset: 0.0
 comming_angle: 55
 leaving_angle: 20
 decision_speed: 7
-high_speed_delay_time: 0.04
-low_speed_delay_time: 0.04
+high_speed_delay_time: 0.025
+low_speed_delay_time: 0.025
 first_tolerance: 3
 second_tolerance: 2
 judge_distance: 2
@@ -79,4 +79,4 @@ predict_time: 0.12
 remote_logger: {sender_name: sentry_auto_aim, control_port: 15100, beacon_port: 15999, enable_remote: true, enable_local: true, log_dir: logs, var_buffer_size: 1024, img_buffer_size: 10, img_width: 640,
   img_quality: 60, heartbeat_interval_ms: 500, app: normal, beacon_interval_ms: 1000, head_timeout_ms: 2000}
 sim_camera_socket: /tmp/rm_sentry_cam.sock
-yolov5_model_path: assets/yolov5.xml
+yolov8_model_path: assets/yolov8.xml

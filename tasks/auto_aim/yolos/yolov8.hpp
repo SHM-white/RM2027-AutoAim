@@ -43,10 +43,14 @@ private:
   double min_confidence_, binary_threshold_;
 
   bool use_openvino_ = false;
+  cv::Mat letterbox_input_;
+  int last_resize_w_ = 0, last_resize_h_ = 0;
+  std::vector<const float *> row_ptr_;
   cv::dnn::Net net_;
 #ifdef SPVISION_WITH_OPENVINO
   ov::Core core_;
   ov::CompiledModel compiled_model_;
+  ov::InferRequest infer_request_;
 #endif
 
   cv::Rect roi_;

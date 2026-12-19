@@ -58,7 +58,7 @@ public:
 };
 
 // TensorRT backend for the Shenzhen University 0708.onnx detector
-// (input [1,3,640,640] RGB/255, output [1,25200,22]). Pre- and post-processing
+// (input [1,3,H,W] RGB/255, output [1,N,22]). Pre- and post-processing
 // replicate YOLOV5 exactly so Solver/Tracker/Aimer see identical Armor data.
 class YOLOV5TRT : public YOLOBase
 {
@@ -101,7 +101,10 @@ private:
   nvinfer1::Dims input_dims_{}, output_dims_{};
   std::size_t input_bytes_ = 0, output_bytes_ = 0;
   int input_index_ = -1, output_index_ = -1;
+  int input_h_ = 0, input_w_ = 0;
   int output_rows_ = 0, output_cols_ = 0;
+  cv::Mat letterbox_input_;
+  int last_resize_w_ = 0, last_resize_h_ = 0;
 
   cudaStream_t stream_ = nullptr;
   std::array<cudaEvent_t, 4> timing_events_{};
@@ -114,7 +117,6 @@ private:
   void load_engine();
   void pack_input(const cv::Mat & bgr_canvas);
   void enqueue();
-  cv::Mat fetch_output();
   void release();
 
   bool check_name(const Armor & armor) const;

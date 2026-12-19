@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -54,7 +55,12 @@ const cv::Scalar detection_color(255, 180, 70);
 const cv::Scalar tracked_color(90, 225, 100);
 const cv::Scalar feedback_color(255, 220, 80);
 const cv::Scalar reference_color(0, 220, 255);
-const cv::Scalar command_color(230, 80, 230);
+const cv::Scalar command_color(230, 90, 235);
+const cv::Scalar warning_color(65, 185, 255);
+const cv::Scalar error_color(95, 95, 255);
+const cv::Scalar card_background(30, 32, 39);
+const cv::Scalar card_border(62, 66, 78);
+const cv::Scalar grid_color(52, 55, 66);
 
 struct OmniGuard
 {
@@ -84,24 +90,29 @@ std::optional<Eigen::Vector3d> eulers(const Eigen::Quaterniond & q)
     std::atan2(r(2, 1), r(2, 2))};
 }
 
-void draw_pose(cv::Mat & image, int y, const std::string & title,
-               const std::optional<Eigen::Quaterniond> & q, const cv::Scalar & color)
+// Bounds let variable-width telemetry stay inside its column.
+void label(cv::Mat & image, const std::string & value, int x, int y, int width,
+           const cv::Scalar & color = foreground, double scale = 0.46, double align = 0)
 {
-  constexpr int x = 990;
-  text(image, title, x, y, color, 0.55);
-  if (!q) {
-    text(image, "N/A", x, y + 24, muted);
-    return;
-  }
-  text(image, fmt::format("wxyz {:+.5f} {:+.5f} {:+.5f} {:+.5f}",
-    q->w(), q->x(), q->y(), q->z()), x, y + 24);
-  const auto ypr = eulers(*q);
-  if (ypr)
-    text(image, fmt::format("YPR {:+.2f} / {:+.2f} / {:+.2f} deg",
-      (*ypr)[0] * degrees, (*ypr)[1] * degrees, (*ypr)[2] * degrees), x, y + 48);
-  else
-    text(image, "INVALID QUATERNION: Euler / direction unavailable", x, y + 48,
-      cv::Scalar(70, 70, 255));
+  const int pixels = cv::getTextSize(value, cv::FONT_HERSHEY_SIMPLEX, scale, 1, nullptr).width;
+  if (pixels > width) scale *= static_cast<double>(width - 1) / pixels;
+  text(image, value, x + cvRound(align * std::max(0, width - pixels)), y, color, scale);
+}
+
+void pill(cv::Mat & image, const cv::Rect & box, const std::string & value,
+          const cv::Scalar & color, double scale = 0.43)
+{
+  cv::rectangle(image, box, card_background * 0.86 + color * 0.14, cv::FILLED);
+  label(image, value, box.x + 5, box.y + box.height / 2 + 5, box.width - 10, color, scale, 0.5);
+}
+
+void card(cv::Mat & image, int y, int height, const std::string & title, const cv::Scalar & accent)
+{
+  const cv::Rect area(980, y, 610, height);
+  cv::rectangle(image, area, card_background, cv::FILLED);
+  cv::rectangle(image, area, card_border);
+  cv::rectangle(image, {992, y + 8, 4, 16}, accent, cv::FILLED);
+  text(image, title, 1005, y + 21, foreground, 0.51);
 }
 
 struct PlanView
@@ -189,7 +200,7 @@ private:
     else if (!input.pose_valid || input.t == Clock::time_point{} || now - input.t > 250ms)
       output.control_status = "TX STOP: image / pose missing or stale";
     else if (!input.target || !input.tracking_ready)
-      output.control_status = "TX STOP: target is not TRACKING";
+      output.control_status = "TX STOP: target is not TRACKING/COAST";
     else if (!output.plan.control || !output.trace ||
              !std::all_of(command.begin(), command.end(), [](double x) { return std::isfinite(x); }))
       output.control_status = "TX STOP: no valid MPC command";
@@ -276,20 +287,12 @@ public:
     const auto d = yaml["distort_coeffs"].as<std::vector<double>>();
     const auto r = yaml["R_camera2gimbal"].as<std::vector<double>>();
     const auto t = yaml["t_camera2gimbal"].as<std::vector<double>>();
-    const auto imu = yaml["R_gimbal2imubody"].as<std::vector<double>>();
-    if (k.size() != 9 || r.size() != 9 || t.size() != 3 || imu.size() != 9 || d.empty())
+    if (k.size() != 9 || r.size() != 9 || t.size() != 3 || d.empty())
       throw std::runtime_error("Invalid camera / gimbal calibration dimensions");
     camera_matrix_ = cv::Mat(3, 3, CV_64F, const_cast<double *>(k.data())).clone();
     distortion_ = cv::Mat(d).clone();
     camera2gimbal_ = Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(r.data());
     translation_ = Eigen::Map<const Eigen::Vector3d>(t.data());
-    gimbal2imubody_ = Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(imu.data());
-  }
-
-  Eigen::Quaterniond raw_in_gimbal_world(const Eigen::Quaterniond & q) const
-  {
-    return Eigen::Quaterniond(
-      gimbal2imubody_.transpose() * q.normalized().toRotationMatrix() * gimbal2imubody_);
   }
 
   std::vector<std::optional<cv::Point>> pixels(
@@ -321,7 +324,7 @@ public:
 
 private:
   cv::Mat camera_matrix_, distortion_;
-  Eigen::Matrix3d camera2gimbal_, gimbal2imubody_;
+  Eigen::Matrix3d camera2gimbal_;
   Eigen::Vector3d translation_;
 };
 
@@ -401,85 +404,6 @@ void draw_camera(
   }
   if (direction[1] && cv::Rect(0, 0, image.cols, image.rows).contains(*direction[1]))
     cv::drawMarker(image, *direction[1], command_color, cv::MARKER_CROSS, 26, 2);
-}
-
-void draw_curve(cv::Mat & canvas, const cv::Rect & area, const PlanView & view, int row,
-                const std::string & title, std::optional<double> received)
-{
-  cv::rectangle(canvas, area, cv::Scalar(65, 65, 75));
-  text(canvas, title + " (deg)", area.x + 10, area.y + 20);
-  if (!view.trace) {
-    text(canvas, "Waiting for a live MPC solution", area.x + 16, area.y + 85, muted);
-    return;
-  }
-  const auto & trace = *view.trace;
-  double low = std::min(trace.reference.row(row).minCoeff(), trace.solution.row(row).minCoeff());
-  double high = std::max(trace.reference.row(row).maxCoeff(), trace.solution.row(row).maxCoeff());
-  if (received) {
-    if (row == 0) {
-      const double center = trace.reference(0, auto_aim::HALF_HORIZON);
-      *received = center + std::remainder(*received - center, 2 * CV_PI);
-    }
-    low = std::min(low, *received);
-    high = std::max(high, *received);
-  }
-  const double pad = std::max((high - low) * 0.12, 0.25 / degrees);
-  low -= pad;
-  high += pad;
-  const cv::Rect plot(area.x + 60, area.y + 35, area.width - 74, area.height - 62);
-  const auto point = [&](int i, double value) {
-    return cv::Point(plot.x + cvRound(i * (plot.width - 1.0) / (auto_aim::HORIZON - 1)),
-      plot.y + cvRound((high - value) / (high - low) * (plot.height - 1)));
-  };
-  for (int i = 0; i <= 2; ++i) {
-    const double value = low + (high - low) * i / 2;
-    const auto p = point(0, value);
-    cv::line(canvas, p, {plot.x + plot.width, p.y}, {55, 55, 65});
-    text(canvas, fmt::format("{:.1f}", value * degrees), area.x + 4, p.y + 4, muted, 0.4);
-  }
-  for (int i = 1; i < auto_aim::HORIZON; ++i) {
-    cv::line(canvas, point(i - 1, trace.reference(row, i - 1)),
-      point(i, trace.reference(row, i)), reference_color, 1, cv::LINE_AA);
-    cv::line(canvas, point(i - 1, trace.solution(row, i - 1)),
-      point(i, trace.solution(row, i)), command_color, 2, cv::LINE_AA);
-  }
-  if (received)
-    cv::line(canvas, point(0, *received), point(auto_aim::HORIZON - 1, *received),
-      feedback_color, 1, cv::LINE_AA);
-  const auto now = point(auto_aim::HALF_HORIZON, low);
-  cv::line(canvas, {now.x, plot.y}, {now.x, plot.y + plot.height}, muted, 1);
-  text(canvas, "-0.50 s", plot.x, area.y + area.height - 7, muted, 0.4);
-  text(canvas, "0", now.x - 4, area.y + area.height - 7, muted, 0.4);
-  text(canvas, "+0.49 s", plot.x + plot.width - 58, area.y + area.height - 7, muted, 0.4);
-}
-
-void draw_directions(cv::Mat & canvas, const std::optional<Eigen::Quaterniond> & received,
-                     const std::optional<Eigen::Quaterniond> & command,
-                     const std::optional<Eigen::Quaterniond> & armor, const std::string & control_status)
-{
-  text(canvas, "Directions in world | view from +Z side", 990, 680, foreground, 0.55);
-  const cv::Point origin(1260, 840);
-  const auto project = [&](const Eigen::Vector3d & p) {
-    return origin + cv::Point(cvRound(118 * (p.y() - p.x()) / std::sqrt(2.0)),
-      cvRound(118 * ((p.x() + p.y()) / std::sqrt(8.0) - 0.8660254 * p.z())));
-  };
-  for (int axis = 0; axis < 3; ++axis) {
-    const auto end = project(Eigen::Vector3d::Unit(axis) * 1.35);
-    cv::arrowedLine(canvas, origin, end, muted, 1, cv::LINE_AA);
-    text(canvas, std::string("W") + "XYZ"[axis], end.x, end.y, muted);
-  }
-  const auto arrow = [&](const std::optional<Eigen::Quaterniond> & q,
-                         const cv::Scalar & color, const std::string & label, double length) {
-    if (!q || !eulers(*q)) return;
-    const auto end = project(*q * Eigen::Vector3d::UnitX() * length);
-    cv::arrowedLine(canvas, origin, end, color, 3, cv::LINE_AA, 0, 0.13);
-    text(canvas, label, end.x + 5, end.y - 5, color, 0.48);
-  };
-  arrow(received, feedback_color, "RX forward", 1.10);
-  arrow(command, command_color, "CMD forward", 1.30);
-  arrow(armor, tracked_color, "armor normal", 0.85);
-  text(canvas, "Cyan RX | Magenta command | Green armor normal", 990, 963, muted, 0.48);
-  text(canvas, control_status, 990, 986, command_color, 0.5);
 }
 
 void publish_omni_markers(const std::optional<auto_aim::Target> & target, const PlanView & view,
@@ -576,13 +500,12 @@ struct GuiSnapshot
   std::optional<Eigen::Quaterniond> armor_q;
   bool pose_valid = false;
   double speed = 0;
-  double board_speed = 0;
   bool use_default = false;
   double fps = 0;
   double detection_ms = 0;
   double tracker_ms = 0;
-  double read_age = 0;
   double image_age = 0;
+  std::optional<double> nis, nis_fail_rate, res_yaw_deg, res_pitch_deg;
   std::string tracker_state;
   auto_aim::DetectionTiming detect_profile;
   Clock::time_point snapshot_time{};
@@ -647,27 +570,55 @@ private:
       cv::resizeWindow(window_, 1280, 800);
       window_created_ = true;
 
-      uint64_t rendered_seq = 0;
+      uint64_t consumed_seq = 0;
+      Clock::time_point last_render{};
+      bool force_redraw = false;
       while (!quit_) {
         std::optional<GuiSnapshot> snapshot;
         {
           std::unique_lock<std::mutex> lock(mutex_);
           condition_.wait_for(lock, 20ms, [&] {
-            return quit_.load() || latest_seq_ != rendered_seq;
+            return quit_.load() || latest_seq_ != consumed_seq;
           });
           if (quit_) break;
-          if (latest_ && latest_seq_ != rendered_seq) {
+          if (latest_ && latest_seq_ != consumed_seq) {
             snapshot.emplace(std::move(*latest_));
             latest_.reset();
-            rendered_seq = latest_seq_;
+            consumed_seq = latest_seq_;
           }
         }
 
-        if (snapshot) render(*snapshot);
+        if (snapshot) {
+          push_history(*snapshot);
+          if (detect_timing_ && snapshot->detect_profile.valid)
+            timing_panel_.add(snapshot->detect_profile);
+          if (last_render == Clock::time_point{} || force_redraw || Clock::now() - last_render >= 33ms) {
+            render(*snapshot);
+            last_render = Clock::now();
+            force_redraw = false;
+          }
+        }
 
         const int key = cv::waitKey(1);
-        if (key == 't' || key == 'T') timing_panel_.toggle();
-        if (key == 'r' || key == 'R') timing_panel_.reset();
+        if (key == 't' || key == 'T') {
+          timing_panel_.toggle();
+          force_redraw = true;
+        }
+        if (key == 'h' || key == 'H') {
+          horizon_ = !horizon_;
+          scales_ = {};
+          force_redraw = true;
+        }
+        if (key == 'd' || key == 'D') {
+          details_ = !details_;
+          force_redraw = true;
+        }
+        if (key == 'r' || key == 'R') {
+          timing_panel_.reset();
+          history_.clear();
+          scales_ = {};
+          force_redraw = true;
+        }
         if (key == 'q' || key == 'Q' || key == 27) {
           exit_reason_ = key == 27 ? "Esc key" : "q / Q key";
           exit_requested_ = true;
@@ -720,135 +671,428 @@ private:
     }
   }
 
-  void render(GuiSnapshot & snapshot)
+  struct HistorySample
   {
-    const cv::Size canvas_size(1600, 1000);
-    const cv::Scalar canvas_background(24, 25, 30);
+    double t_s = 0;
+    bool has_rx = false;
+    double rx_yaw_deg = 0, rx_pitch_deg = 0;
+    bool has_cmd = false;
+    double ref_yaw_deg = 0, ref_pitch_deg = 0, cmd_yaw_deg = 0, cmd_pitch_deg = 0;
 
-    std::optional<Eigen::Quaterniond> raw_q, raw_direction, command_q, pipeline_q;
-    if (snapshot.pose_valid && snapshot.image_q) {
-      solver_.set_R_gimbal2world(*snapshot.image_q);
-      pipeline_q = Eigen::Quaterniond(solver_.R_gimbal2world());
+    double error(bool yaw) const
+    {
+      return yaw ? std::remainder(cmd_yaw_deg - rx_yaw_deg, 360.0) : cmd_pitch_deg - rx_pitch_deg;
     }
+  };
+
+  struct PlotScale
+  {
+    double lo = 0, hi = 0;
+
+    void update(double low, double high)
+    {
+      const double mid = (low + high) * 0.5;
+      const double half = std::max(1.0, (high - low) * 0.65);
+      if (hi == lo) {
+        lo = mid - half;
+        hi = mid + half;
+      } else {
+        lo = std::min(mid - half, lo + 0.08 * (mid - half - lo));
+        hi = std::max(mid + half, hi + 0.08 * (mid + half - hi));
+      }
+    }
+  };
+
+  static double unwrap(double angle, double anchor)
+  {
+    return anchor + std::remainder(angle - anchor, 360.0);
+  }
+
+  void push_history(const GuiSnapshot & snapshot)
+  {
+    HistorySample sample;
+    sample.t_s = std::chrono::duration<double>(snapshot.snapshot_time.time_since_epoch()).count();
+    while (!history_.empty() && (history_.front().t_s < sample.t_s - 4.0 || history_.size() >= 600))
+      history_.pop_front();
+
+    const auto & view = snapshot.view;
     if (snapshot.feedback) {
-      raw_q = snapshot.feedback->q;
-      if (eulers(*raw_q)) raw_direction = projection_.raw_in_gimbal_world(*raw_q);
+      const auto & state = snapshot.feedback->state;
+      sample.has_rx = std::isfinite(state.yaw) && std::isfinite(state.pitch);
+      sample.rx_yaw_deg = state.yaw * degrees;
+      sample.rx_pitch_deg = state.pitch * degrees;
     }
-    if (snapshot.view.plan.control && snapshot.view.trace)
-      command_q = from_ypr(snapshot.view.plan.yaw, snapshot.view.plan.pitch);
+    if (view.plan.control && view.trace) {
+      sample.has_cmd = true;
+      sample.ref_yaw_deg = view.trace->reference(0, auto_aim::HALF_HORIZON) * degrees;
+      sample.ref_pitch_deg = view.trace->reference(2, auto_aim::HALF_HORIZON) * degrees;
+      sample.cmd_yaw_deg = view.plan.yaw * degrees;
+      sample.cmd_pitch_deg = view.plan.pitch * degrees;
+    }
 
-    if (canvas_.empty()) canvas_.create(canvas_size, CV_8UC3);
-    canvas_.setTo(canvas_background);
-    text(canvas_, fmt::format("AUTO AIM: CAMERA -> DETECTION -> TRACKER -> MPC | {} | q / Esc exit",
-      enable_control_ ? "FOLLOW / FIRE OFF" : "RX ONLY"),
-      16, 29, command_color, 0.65);
+    // Use the same turn for newly available signals, including after an RX or MPC gap.
+    const auto prev = std::find_if(history_.rbegin(), history_.rend(), [](const auto & item) {
+      return item.has_rx || item.has_cmd;
+    });
+    if (sample.has_rx && prev != history_.rend())
+      sample.rx_yaw_deg = unwrap(sample.rx_yaw_deg, prev->has_rx ? prev->rx_yaw_deg : prev->cmd_yaw_deg);
+    if (sample.has_cmd) {
+      if (prev != history_.rend() && prev->has_cmd) {
+        sample.cmd_yaw_deg = unwrap(sample.cmd_yaw_deg, prev->cmd_yaw_deg);
+        sample.ref_yaw_deg = unwrap(sample.ref_yaw_deg, prev->ref_yaw_deg);
+      } else {
+        if (sample.has_rx) sample.cmd_yaw_deg = unwrap(sample.cmd_yaw_deg, sample.rx_yaw_deg);
+        sample.ref_yaw_deg = unwrap(sample.ref_yaw_deg, sample.cmd_yaw_deg);
+      }
+    }
+    history_.push_back(sample);
+  }
+
+  std::deque<HistorySample> horizon_samples(const PlanView & view) const
+  {
+    std::deque<HistorySample> samples;
+    if (!view.trace) return samples;
+    const auto & trace = *view.trace;
+    const auto & live = history_.back();
+    double cmd = live.cmd_yaw_deg, ref = live.ref_yaw_deg;
+    for (int i = 0; i < auto_aim::HORIZON; ++i) {
+      const double t = (i - auto_aim::HALF_HORIZON) * auto_aim::DT;
+      cmd = unwrap(trace.solution(0, i) * degrees, cmd);
+      ref = unwrap(trace.reference(0, i) * degrees, ref);
+      samples.push_back({t, live.has_rx, live.rx_yaw_deg, live.rx_pitch_deg, true,
+        ref, trace.reference(2, i) * degrees, cmd, trace.solution(2, i) * degrees});
+    }
+    return samples;
+  }
+
+  void draw_error_badge(cv::Mat & panel, bool yaw) const
+  {
+    double sum = 0;
+    int count = 0;
+    for (const auto & sample : history_) {
+      if (!sample.has_cmd || !sample.has_rx) continue;
+      const double err = sample.error(yaw);
+      sum += err * err;
+      ++count;
+    }
+    const auto & live = history_.back();
+    const auto error = live.has_rx && live.has_cmd ? fmt::format("{:+.2f}", live.error(yaw)) : "--";
+    const double rmse = count ? std::sqrt(sum / count) : 0;
+    const auto color = !count ? muted : rmse < 0.8 ? tracked_color :
+      rmse < 2.0 ? reference_color : error_color;
+    pill(panel, {221, 5, 247, 23}, fmt::format("ERR {} | RMSE {} deg", error,
+      count ? fmt::format("{:.2f}", rmse) : "--"), color, 0.45);
+  }
+
+  void draw_curve(const cv::Rect & area, const std::deque<HistorySample> & samples, bool yaw)
+  {
+    auto panel = canvas_(area);
+    panel.setTo(card_background);
+    cv::rectangle(panel, {0, 0, panel.cols, panel.rows}, cv::Scalar(68, 72, 86));
+    const std::string title = yaw ? "YAW" : "PITCH";
+    label(panel, title + (horizon_ ? " MPC HORIZON (deg)" : " TRACKING (deg)"),
+      10, 21, 205, foreground, 0.49);
+    draw_error_badge(panel, yaw);
+    pill(panel, {65, 32, 50, 19}, "REF", reference_color);
+    pill(panel, {120, 32, 52, 19}, "CMD", command_color);
+    pill(panel, {177, 32, 44, 19}, "RX", feedback_color);
+    label(panel, horizon_ ? "RX held at t=0  |  RMSE 4s" : "LIVE  /  4s",
+      230, 46, 233, muted, 0.4, 1);
+
+    const auto values = [yaw](const HistorySample & s) {
+      return std::array<double, 3>{yaw ? s.ref_yaw_deg : s.ref_pitch_deg,
+        yaw ? s.cmd_yaw_deg : s.cmd_pitch_deg, yaw ? s.rx_yaw_deg : s.rx_pitch_deg};
+    };
+    double low = 0, high = 0;
+    bool have_data = false;
+    for (const auto & sample : samples) {
+      const auto v = values(sample);
+      for (int k = 0; k < 3; ++k) {
+        if (!(k == 2 ? sample.has_rx : sample.has_cmd)) continue;
+        low = have_data ? std::min(low, v[k]) : v[k];
+        high = have_data ? std::max(high, v[k]) : v[k];
+        have_data = true;
+      }
+    }
+    if (!have_data) {
+      text(panel, horizon_ ? "Waiting for MPC solution" : "Waiting for telemetry", 115, 118, muted);
+      return;
+    }
+    auto & scale = scales_[yaw ? 0 : 1];
+    scale.update(low, high);
+    constexpr int left = 65, right = 454, top = 62, bottom = 168;
+    const double t0 = horizon_ ? samples.front().t_s : history_.back().t_s - 4.0;
+    const double t1 = samples.back().t_s;
+    const auto x_at = [&](double t) { return left + cvRound((t - t0) * (right - left) / (t1 - t0)); };
+    const auto y_at = [&](double v) {
+      return top + cvRound((scale.hi - v) * (bottom - top) / (scale.hi - scale.lo));
+    };
+    for (int i = 0; i <= 4; ++i) {
+      const double v = scale.hi - (scale.hi - scale.lo) * i / 4;
+      const int y = y_at(v);
+      cv::line(panel, {left, y}, {right, y}, grid_color);
+      label(panel, fmt::format("{:.2f}", v), 4, y + 4, left - 11, muted, 0.41, 1);
+      const double tick = horizon_ ? (i == 4 ? t1 : (i - 2) * 0.25) : t0 + i;
+      const int x = x_at(tick);
+      cv::line(panel, {x, top}, {x, bottom}, horizon_ && i == 2 ? muted : grid_color);
+      const auto stamp = horizon_ && i != 2 ? fmt::format("{:+.2f}s", tick) :
+        fmt::format("{}s", horizon_ ? 0 : i - 4);
+      label(panel, stamp, std::min(x - 31, panel.cols - 65), 186, 62, muted, 0.4, 0.5);
+    }
+
+    const std::array<cv::Scalar, 3> colors{reference_color, command_color, feedback_color};
+    for (int k = 0; k < 3; ++k) {
+      std::optional<cv::Point> last;
+      for (const auto & sample : samples) {
+        if (!(k == 2 ? sample.has_rx : sample.has_cmd)) {
+          last.reset();
+          continue;
+        }
+        const cv::Point p(x_at(sample.t_s), y_at(values(sample)[k]));
+        if (last && (k != 0 || (p.x - left) % 10 < 6))
+          cv::line(panel, *last, p, colors[k], k == 0 ? 1 : 2, cv::LINE_AA);
+        last = p;
+      }
+      if (last) cv::circle(panel, *last, 4, colors[k], cv::FILLED, cv::LINE_AA);
+    }
+  }
+
+  void draw_system(const GuiSnapshot & s)
+  {
+    card(canvas_, 44, 142, "SYSTEM & PIPELINE", feedback_color);
+    const auto & status = s.view.control_status;
+    const bool follow = status == "TX FOLLOW";
+    const bool coast = s.tracker_state == "temp_lost";
+    const bool tracking = s.tracker_state == "tracking";
+    const bool detecting = s.tracker_state == "detecting";
+    pill(canvas_, {993, 73, 124, 23}, follow ? "TX FOLLOW" : "TX STOP",
+      follow ? tracked_color : enable_control_ ? error_color : warning_color);
+    pill(canvas_, {1125, 73, 122, 23}, tracking ? "TRACKING" : coast ? "COAST" :
+      detecting ? "DETECT" : "LOST", tracking ? tracked_color : coast || detecting ? warning_color : muted);
+    const std::string mode = s.feedback ? gimbal_string(s.feedback->mode) : "--";
+    pill(canvas_, {1255, 73, 181, 23}, "MODE: " + mode, foreground);
+    pill(canvas_, {1444, 73, 133, 23}, s.view.tx_fire_request ? "FIRE: ON" : "FIRE: OFF",
+      s.view.tx_fire_request ? error_color : muted);
+    if (!follow) {
+      const std::string reason = status.rfind("TX STOP: ", 0) == 0 ? status.substr(9) : status;
+      label(canvas_, reason, 994, 114, 582, warning_color, 0.43);
+    }
+
+    const auto metric = [&](int x, int y, int width, const std::string & name,
+                            const std::string & value, const cv::Scalar & color = foreground) {
+      text(canvas_, name, x, y, muted, 0.41);
+      label(canvas_, value, x + 59, y, width - 59, color, 0.45, 1);
+    };
+    text(canvas_, "FPS", 994, 142, muted, 0.45);
+    label(canvas_, fmt::format("{:.1f}", s.fps), 1032, 143, 82, feedback_color, 0.68, 1);
+    metric(994, 172, 120, "Img Age", fmt::format("{:.1f} ms", s.image_age));
+    metric(1130, 142, 123, "Detect", fmt::format("{:.2f} ms", s.detection_ms));
+    metric(1130, 172, 123, "FB Age", s.feedback ? fmt::format("{:.1f} ms",
+      std::chrono::duration<double, std::milli>(s.snapshot_time - s.feedback->received).count()) : "--");
+    metric(1269, 142, 131, "Track", fmt::format("{:.2f} ms", s.tracker_ms));
+    metric(1269, 172, 131, "Fly Time", s.view.trace ?
+      fmt::format("{:.1f} ms", s.view.trace->fly_time * 1000) : "--");
+    metric(1416, 142, 160, "MPC", s.view.trace ? fmt::format("{:.2f} ms", s.view.solve_ms) : "--");
+    metric(1416, 172, 160, "Bullet", fmt::format("{:.2f} m/s {}", s.speed,
+      s.use_default ? "DEF" : "BOARD"), s.use_default ? warning_color : foreground);
+  }
+
+  void draw_gimbal(const GuiSnapshot & s)
+  {
+    card(canvas_, 196, 168, "GIMBAL & TRACKING", command_color);
+    const auto & live = history_.back();
+    const std::array<int, 4> columns{1069, 1198, 1327, 1456};
+    const std::array<std::string, 4> headers{"RX(deg)", "CMD(deg)", "ERR(deg)", "VEL(d/s)"};
+    text(canvas_, "AXIS", 994, 242, muted, 0.43);
+    for (int i = 0; i < 4; ++i)
+      label(canvas_, headers[i], columns[i], 242, 118, muted, 0.43, 1);
+    cv::line(canvas_, {994, 249}, {1575, 249}, card_border);
+    const auto row = [&](bool yaw, int y) {
+      text(canvas_, yaw ? "YAW" : "PITCH", 994, y, foreground, 0.49);
+      const auto cell = [&](int col, double value, const cv::Scalar & color) {
+        label(canvas_, std::isfinite(value) ? fmt::format("{:+.2f}", value) : "--",
+          columns[col], y, 118, color, 0.52, 1);
+      };
+      cell(0, live.has_rx ? (yaw ? s.feedback->state.yaw : s.feedback->state.pitch) * degrees : NAN,
+        feedback_color);
+      cell(1, live.has_cmd ? (yaw ? s.view.plan.yaw : s.view.plan.pitch) * degrees : NAN,
+        command_color);
+      cell(2, live.has_cmd && live.has_rx ? live.error(yaw) : NAN, foreground);
+      cell(3, live.has_rx ? (yaw ? s.feedback->state.yaw_vel : s.feedback->state.pitch_vel) * degrees :
+        NAN, feedback_color);
+    };
+    row(true, 270);
+    row(false, 294);
+    cv::line(canvas_, {994, 303}, {1575, 303}, card_border);
+    label(canvas_, fmt::format("Offsets Y/P: {:+.2f} / {:+.2f} deg", yaw_offset_, pitch_offset_),
+      994, 325, 269, muted);
+    label(canvas_, s.pose_valid ? "Pipe Pose: YES" : "Pipe Pose: NO", 1280, 325, 139,
+      s.pose_valid ? tracked_color : warning_color);
+    label(canvas_, fmt::format("Detections: {}", s.detections.size()), 1432, 325, 144, foreground, 0.46, 1);
+    if (details_) {
+      const auto raw = s.feedback ? fmt::format("{:+.5f}   {:+.5f}   {:+.5f}   {:+.5f}",
+        s.feedback->q.w(), s.feedback->q.x(), s.feedback->q.y(), s.feedback->q.z()) : "--";
+      label(canvas_, "RAW q (wxyz)   " + raw, 994, 351, 580, feedback_color, 0.45);
+    }
+  }
+
+  void draw_target(const GuiSnapshot & s)
+  {
+    card(canvas_, 374, 170, "TARGET EKF STATE", tracked_color);
+    if (!s.target) {
+      label(canvas_, "NO TARGET", 1320, 395, 255, muted, 0.48, 1);
+      label(canvas_, s.view.status, 996, 468, 578, muted, 0.5, 0.5);
+      return;
+    }
+    label(canvas_, fmt::format("TARGET: {}", auto_aim::ARMOR_NAMES.at(s.target->name)),
+      1320, 395, 255, tracked_color, 0.48, 1);
+    const auto state = s.target->ekf_x();
+    const auto pair = [&](int y, const std::string & name, const std::string & value,
+                          const std::string & other, const std::string & number) {
+      text(canvas_, name, 994, y, muted, 0.44);
+      label(canvas_, value, 1093, y, 228, foreground, 0.47);
+      text(canvas_, other, 1345, y, muted, 0.44);
+      label(canvas_, number, 1424, y, 151, foreground, 0.47, 1);
+    };
+    if (state.size() >= 10) {
+      pair(426, "Center XYZ", fmt::format("{:+.2f} / {:+.2f} / {:+.2f} m", state[0], state[2], state[4]),
+        "Dist", fmt::format("{:.2f} m", std::hypot(state[0], state[2], state[4])));
+      pair(454, "Vel Vxy", fmt::format("{:+.2f} / {:+.2f} m/s", state[1], state[3]),
+        "Spin w", fmt::format("{:+.2f} rad/s", state[7]));
+      pair(482, "Radius r", fmt::format("{:.3f} m (dr {:+.3f})", state[8], state[9]),
+        "Heading", fmt::format("{:+.1f} deg", state[6] * degrees));
+    }
+    cv::line(canvas_, {994, 495}, {1575, 495}, card_border);
+    text(canvas_, "EKF Health", 994, 524, muted, 0.44);
+    const auto health = !s.nis_fail_rate ? muted : *s.nis_fail_rate < 0.2 ? tracked_color :
+      *s.nis_fail_rate < 0.35 ? reference_color : error_color;
+    pill(canvas_, {1093, 505, 218, 27}, fmt::format("NIS {} | Fail {}",
+      s.nis ? fmt::format("{:.2f}", *s.nis) : "--",
+      s.nis_fail_rate ? fmt::format("{:.0f}%", *s.nis_fail_rate * 100) : "--"), health, 0.46);
+    label(canvas_, fmt::format("Res Y/P: {} / {} deg",
+      s.res_yaw_deg ? fmt::format("{:+.2f}", *s.res_yaw_deg) : "--",
+      s.res_pitch_deg ? fmt::format("{:+.2f}", *s.res_pitch_deg) : "--"),
+      1322, 524, 253, foreground, 0.45, 1);
+  }
+
+  void draw_orientation(const GuiSnapshot & s)
+  {
+    card(canvas_, 554, 436, "ORIENTATION MONITOR", reference_color);
+    pill(canvas_, {1263, 560, 65, 22}, "RX", feedback_color);
+    pill(canvas_, {1336, 560, 68, 22}, "CMD", command_color);
+    pill(canvas_, {1412, 560, 164, 22}, "ARMOR NORMAL", tracked_color);
+    cv::line(canvas_, {1285, 599}, {1285, 935}, card_border);
+    label(canvas_, "YAW  /  TOP VIEW", 992, 613, 281, foreground, 0.48, 0.5);
+    label(canvas_, "PITCH  /  SIDE VIEW", 1296, 613, 281, foreground, 0.48, 0.5);
+
+    // OpenCV angles start on the right and increase clockwise in image coordinates.
+    const auto polar = [](cv::Point origin, double angle, int length) {
+      return origin + cv::Point(cvRound(length * std::cos(angle / degrees)),
+        cvRound(length * std::sin(angle / degrees)));
+    };
+    const auto arrow = [&](cv::Point origin, double angle, int length, const cv::Scalar & color) {
+      cv::arrowedLine(canvas_, origin, polar(origin, angle, length), color, 3, cv::LINE_AA, 0, 0.13);
+    };
+    const auto & live = history_.back();
+    const cv::Point compass(1132, 752);
+    const auto azimuth = [](double yaw) { return -90.0 - std::remainder(yaw, 360.0); };
+    cv::circle(canvas_, compass, 101, card_border, 1, cv::LINE_AA);
+    for (int a = 0; a < 360; a += 45) {
+      if (a % 90 == 0) cv::line(canvas_, compass, polar(compass, a, 91), grid_color);
+      cv::line(canvas_, polar(compass, a, 92), polar(compass, a, 101), muted, 1, cv::LINE_AA);
+    }
+    text(canvas_, "+X", 1121, 641, muted, 0.45);
+    text(canvas_, "+Y", 1001, 757, muted, 0.45);
+    text(canvas_, "-X", 1121, 874, muted, 0.45);
+    text(canvas_, "-Y", 1241, 757, muted, 0.45);
+    const auto normal = s.armor_q ? eulers(*s.armor_q) : std::nullopt;
+    if (normal) arrow(compass, azimuth((*normal)[0] * degrees), 62, tracked_color);
+    if (live.has_rx && live.has_cmd) {
+      const double start = azimuth(live.rx_yaw_deg);
+      cv::ellipse(canvas_, compass, {47, 47}, 0, start, start - live.error(true),
+        reference_color, 2, cv::LINE_AA);
+    }
+    if (live.has_cmd) arrow(compass, azimuth(live.cmd_yaw_deg), 99, command_color);
+    if (live.has_rx) arrow(compass, azimuth(live.rx_yaw_deg), 81, feedback_color);
+    cv::circle(canvas_, compass, 4, foreground, cv::FILLED, cv::LINE_AA);
+
+    // Positive rotation around world +Y takes the forward (+X) vector toward -Z.
+    const cv::Point pivot(1352, 752);
+    cv::ellipse(canvas_, pivot, {167, 167}, 0, -40, 40, card_border, 1, cv::LINE_AA);
+    cv::line(canvas_, {1310, pivot.y}, {1530, pivot.y}, muted, 1, cv::LINE_AA);
+    for (int a = -30; a <= 30; a += 10) {
+      if (std::abs(a) == 30) cv::line(canvas_, pivot, polar(pivot, a, 157), grid_color, 1, cv::LINE_AA);
+      cv::line(canvas_, polar(pivot, a, 159), polar(pivot, a, 171), muted, 1, cv::LINE_AA);
+      if (a % 30 == 0) {
+        const auto pt = polar(pivot, a, 181);
+        text(canvas_, a == 0 ? "0" : fmt::format("{:+d}", a), pt.x, pt.y + 5, muted, 0.45);
+      }
+    }
+    text(canvas_, "UP", 1338, 660, muted, 0.44);
+    text(canvas_, "DOWN", 1329, 854, muted, 0.44);
+    if (live.has_cmd) arrow(pivot, live.cmd_pitch_deg, 154, command_color);
+    if (live.has_rx) arrow(pivot, live.rx_pitch_deg, 126, feedback_color);
+    cv::circle(canvas_, pivot, 4, foreground, cv::FILLED, cv::LINE_AA);
+
+    const auto readout = [&](int x, bool yaw) {
+      const auto value = [yaw](double angle) {
+        return fmt::format("{:+.2f} deg", yaw ? std::remainder(angle, 360.0) : angle);
+      };
+      const auto rx = live.has_rx ? value(yaw ? live.rx_yaw_deg : live.rx_pitch_deg) : "--";
+      const auto cmd = live.has_cmd ? value(yaw ? live.cmd_yaw_deg : live.cmd_pitch_deg) : "--";
+      label(canvas_, "RX  " + rx, x, 905, 137, feedback_color, 0.44, 0.5);
+      label(canvas_, "CMD  " + cmd, x + 142, 905, 140, command_color, 0.44, 0.5);
+      label(canvas_, live.has_rx && live.has_cmd ? fmt::format("GAP  {:+.2f} deg", live.error(yaw)) :
+        "GAP  --", x, 929, 282, muted, 0.44, 0.5);
+    };
+    readout(992, true);
+    readout(1296, false);
+    cv::line(canvas_, {993, 949}, {1576, 949}, card_border);
+    label(canvas_, "[H] History/Horizon  [D] Quat Details  [T] Timing  [R] Reset  [q/Esc] Quit",
+      993, 975, 583, foreground, 0.46, 0.5);
+  }
+
+  void render(const GuiSnapshot & snapshot)
+  {
+    if (snapshot.pose_valid && snapshot.image_q) solver_.set_R_gimbal2world(*snapshot.image_q);
+    canvas_.create(1000, 1600, CV_8UC3);
+    canvas_.setTo(cv::Scalar(24, 25, 30));
+    cv::rectangle(canvas_, {0, 0, 1600, 38}, card_background, cv::FILLED);
+    text(canvas_, "AUTO AIM   /   MPC DIAGNOSTICS", 16, 26, foreground, 0.62);
+    text(canvas_, enable_control_ ? "CONTROL ENABLED" : "RX ONLY", 452, 25, feedback_color, 0.49);
+    label(canvas_, snapshot.view.status, 680, 25, 641, muted, 0.46, 1);
+    pill(canvas_, {1344, 6, 235, 26}, horizon_ ? "MPC HORIZON" : "LIVE TRACKING  /  4s",
+      horizon_ ? reference_color : feedback_color, 0.48);
+
     const cv::Mat & image = snapshot.image;
     const double scale = std::min(960.0 / image.cols, 720.0 / image.rows);
     const cv::Size preview_size(
       std::max(1, cvRound(image.cols * scale)), std::max(1, cvRound(image.rows * scale)));
     const cv::Rect preview_area(10 + (960 - preview_size.width) / 2,
-      48 + (720 - preview_size.height) / 2, preview_size.width, preview_size.height);
+      44 + (720 - preview_size.height) / 2, preview_size.width, preview_size.height);
     cv::Mat preview = canvas_(preview_area);
-    if (enable_control_) {
-      image.copyTo(drawing_);
-      draw_camera(drawing_, image.size(), snapshot.detections, snapshot.target, solver_, projection_,
-        snapshot.view, snapshot.pose_valid);
-      cv::resize(drawing_, resized_, preview_size, 0, 0, cv::INTER_AREA);
-      resized_.copyTo(preview);
-    } else {
-      cv::resize(image, preview, preview_size, 0, 0, cv::INTER_LINEAR);
-      draw_camera(preview, image.size(), snapshot.detections, snapshot.target, solver_, projection_,
-        snapshot.view, snapshot.pose_valid);
-    }
+    cv::resize(image, preview, preview_size, 0, 0, cv::INTER_LINEAR);
+    draw_camera(preview, image.size(), snapshot.detections, snapshot.target, solver_, projection_,
+      snapshot.view, snapshot.pose_valid);
 
-    const auto now = snapshot.snapshot_time;
-    text(canvas_,
-      fmt::format("{:.1f} FPS | detect {:.1f} ms | track {:.1f} ms | read age {:.1f} ms | image age {:.1f} ms",
-        snapshot.fps, snapshot.detection_ms, snapshot.tracker_ms, snapshot.read_age, snapshot.image_age),
-      22, 73, cv::Scalar(255, 255, 255), 0.55);
-    const auto & detect_profile = snapshot.detect_profile;
-    if (detect_timing_ && detect_profile.valid) {
-      text(canvas_,
-        fmt::format("pre {:.2f} | forward {:.2f} | post {:.2f} | other {:.2f} ms | T timing / R reset",
-          detect_profile.preprocessing_ms(), detect_profile.ms(auto_aim::DetectStage::forward),
-          detect_profile.postprocessing_ms(), detect_profile.ms(auto_aim::DetectStage::other)),
-        22, 96, cv::Scalar(255, 255, 255), 0.49);
-      timing_panel_.add(detect_profile);
-    }
-    text(canvas_, "Blue detection | Green track | Yellow aim prediction | Magenta MPC / command", 18, 795,
-      foreground, 0.53);
-    text(canvas_, fmt::format("TX fire request: {}", snapshot.view.tx_fire_request ? "YES" : "NO"), 18, 768,
-      snapshot.view.tx_fire_request ? command_color : muted, 0.58);
-    text(canvas_,
-      fmt::format("Feedback: {} | matched pose: {} | mode: {}",
-        snapshot.feedback ? "LIVE" : "MISSING", snapshot.pose_valid ? "YES" : "NO",
-        snapshot.feedback ? gimbal_string(snapshot.feedback->mode) : "N/A"),
-      990, 58, snapshot.pose_valid ? tracked_color : reference_color, 0.52);
+    cv::rectangle(canvas_, {10, 768, 960, 24}, card_background, cv::FILLED);
+    const auto legend = [&](int x, const std::string & name, const cv::Scalar & color) {
+      cv::line(canvas_, {x, 780}, {x + 20, 780}, color, 2, cv::LINE_AA);
+      text(canvas_, name, x + 30, 785, color, 0.45);
+    };
+    legend(28, "Detection", detection_color);
+    legend(227, "Tracked panel", tracked_color);
+    legend(462, "Reference path", reference_color);
+    legend(725, "MPC command", command_color);
 
-    draw_pose(canvas_, 90, "RECEIVED RAW q (latest AB packet, body -> world)", raw_q, feedback_color);
-    if (snapshot.feedback)
-      text(canvas_,
-        fmt::format("|q| {:.6f} | age {:.1f} ms | packet Y/P {:+.2f}/{:+.2f}",
-          snapshot.feedback->q.norm(),
-          std::chrono::duration<double, std::milli>(now - snapshot.feedback->received).count(),
-          snapshot.feedback->state.yaw * degrees, snapshot.feedback->state.pitch * degrees),
-        990, 162, muted, 0.49);
-    draw_pose(canvas_, 192, "PIPELINE @ IMAGE (yaw/pitch source, roll = 0)", pipeline_q, foreground);
-    draw_pose(canvas_, 282, "DESIRED GIMBAL q (MPC command; roll = 0)", command_q, command_color);
-    if (command_q && snapshot.feedback) {
-      text(canvas_,
-        fmt::format("CMD - packet Y/P: {:+.2f} / {:+.2f} deg",
-          std::remainder(snapshot.view.plan.yaw - snapshot.feedback->state.yaw, 2 * CV_PI) * degrees,
-          std::remainder(snapshot.view.plan.pitch - snapshot.feedback->state.pitch, 2 * CV_PI) * degrees),
-        990, 354);
-      text(canvas_,
-        fmt::format("CMD vel Y/P {:+.2f}/{:+.2f} deg/s | planned fire {}",
-          snapshot.view.plan.yaw_vel * degrees, snapshot.view.plan.pitch_vel * degrees,
-          snapshot.view.plan.fire ? "YES" : "NO"),
-        990, 378, command_color, 0.49);
-    }
-    draw_pose(canvas_, 414, "OBSERVED ARMOR q (PnP + yaw fit, armor -> world)", snapshot.armor_q, tracked_color);
-    if (snapshot.target) {
-      const auto state = snapshot.target->ekf_x();
-      text(canvas_,
-        fmt::format("Target {} | tracker {} | detections {}",
-          auto_aim::ARMOR_NAMES.at(snapshot.target->name), snapshot.tracker_state,
-          snapshot.detections.size()),
-        990, 492);
-      text(canvas_,
-        fmt::format("Filtered center XYZ {:+.3f} / {:+.3f} / {:+.3f} m",
-          state[0], state[2], state[4]), 990, 516);
-      text(canvas_,
-        fmt::format("Filtered heading {:+.2f} deg | spin {:+.2f} rad/s",
-          state[6] * degrees, state[7]), 990, 540);
-    } else {
-      text(canvas_,
-        fmt::format("Target N/A | tracker {} | detections {}",
-          snapshot.pose_valid ? snapshot.tracker_state : "WAIT FOR POSE", snapshot.detections.size()),
-        990, 492, muted);
-    }
-    text(canvas_,
-      fmt::format("Bullet speed {:.2f} m/s [{}] | board {:.2f}", snapshot.speed,
-        snapshot.use_default ? "CONFIG DEFAULT" : "BOARD", snapshot.board_speed),
-      990, 576, snapshot.use_default ? reference_color : foreground, 0.51);
-    if (snapshot.view.trace)
-      text(canvas_,
-        fmt::format("Fly time {:.3f} s | source age {:.1f} ms | MPC {:.1f} ms",
-          snapshot.view.trace->fly_time,
-          std::chrono::duration<double, std::milli>(now - snapshot.view.source_time).count(),
-          snapshot.view.solve_ms),
-        990, 600, muted, 0.49);
-    text(canvas_, snapshot.view.status.substr(0, 68), 990, 630,
-      command_q ? tracked_color : reference_color, 0.49);
-    text(canvas_,
-      fmt::format("Configured offsets Y/P {:+.2f} / {:+.2f} deg", yaw_offset_, pitch_offset_),
-      990, 654, muted, 0.49);
-    const auto raw_angles = raw_direction ? eulers(*raw_direction) : std::nullopt;
-    draw_curve(canvas_, {10, 815, 475, 180}, snapshot.view, 0, "Yaw: REF / MPC / RX",
-      raw_angles ? std::optional<double>((*raw_angles)[0]) : std::nullopt);
-    draw_curve(canvas_, {495, 815, 475, 180}, snapshot.view, 2, "Pitch: REF / MPC / RX",
-      raw_angles ? std::optional<double>((*raw_angles)[1]) : std::nullopt);
-    draw_directions(canvas_, raw_direction, command_q, snapshot.armor_q, snapshot.view.control_status);
+    const auto horizon = horizon_ ? horizon_samples(snapshot.view) : std::deque<HistorySample>{};
+    const auto & samples = horizon_ ? horizon : history_;
+    draw_curve({10, 796, 476, 194}, samples, true);
+    draw_curve({494, 796, 476, 194}, samples, false);
+    draw_system(snapshot);
+    draw_gimbal(snapshot);
+    draw_target(snapshot);
+    draw_orientation(snapshot);
     tools::omni::image(preview, "auto_aim_hud");
     timing_panel_.show();
     cv::imshow(window_, canvas_);
@@ -879,7 +1123,11 @@ private:
   double yaw_offset_ = 0;
   double pitch_offset_ = 0;
 
-  cv::Mat canvas_, drawing_, resized_;
+  std::deque<HistorySample> history_;
+  std::array<PlotScale, 2> scales_{};
+  bool horizon_ = false;
+  bool details_ = false;
+  cv::Mat canvas_;
   bool window_created_ = false;
   bool window_query_enabled_ = true;
   bool window_observed_ = false;
@@ -913,8 +1161,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   tools::Exiter exiter;
   // Only the opt-in planning worker can send; no IMU forwarding or navigation callbacks.
   io::Gimbal gimbal(config_path);
-  io::Camera camera(config_path, enable_control
-    ? io::CameraFramePolicy::keep_queued : io::CameraFramePolicy::keep_latest);
+  io::Camera camera(config_path, io::CameraFramePolicy::keep_latest);
   auto_aim::YOLO yolo(config_path, false);
   yolo.set_timing_enabled(detect_timing);
   auto_aim::Solver solver(config_path);
@@ -933,7 +1180,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     : (enable_control ? "已启用云台跟随，开火位始终关闭" : "仅接收串口反馈，不发送任何控制/开火帧"));
   tools::logger()->info("弹速反馈不可用时读取配置默认值 {} m/s", default_speed);
   if (detect_timing && !headless)
-    tools::logger()->info("detect 分段计时已开启：T 显示/隐藏计时窗口，R 清除最近 60 帧统计");
+    tools::logger()->info("detect 分段计时已开启：T 显示/隐藏计时窗口，R 清除计时统计和波形历史");
 
   std::unique_ptr<GuiWorker> gui;
   if (!headless)
@@ -947,6 +1194,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   bool had_pose = false;
   std::string exit_reason = "SIGINT / Ctrl+C";
   auto previous_frame = Clock::now();
+  double smoothed_fps = 0.0;
   auto last_omni_markers = Clock::time_point{};
   std::string last_omni_tracker_state;
 
@@ -963,9 +1211,12 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     const auto tracking_start = Clock::now();
     std::optional<auto_aim::Target> target;
     std::optional<Eigen::Quaterniond> armor_q;
+    std::list<auto_aim::Armor> armors;
     if (pose_valid) {
       solver.set_R_gimbal2world(*image_q);
-      auto armors = detections;
+      armors = detections;
+      // An untouched detector result has no tracker pose to reuse.
+      for (auto & armor : armors) armor.xyz_in_gimbal.setZero();
       const auto targets = tracker->track(armors, image_time);
       if (!targets.empty()) {
         target = targets.front();
@@ -986,13 +1237,17 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     const bool use_default = !std::isfinite(board_speed) || board_speed < 10 || board_speed > 25;
     const double speed = use_default ? default_speed : board_speed;
     const std::string tracker_state = tracker->state();
-    worker.submit(target, image_time, pose_valid, tracker_state == "tracking", speed,
+    const bool tracking_ready = tracker_state == "tracking" || tracker_state == "temp_lost";
+    worker.submit(target, image_time, pose_valid, tracking_ready, speed,
       feedback ? feedback->generation : 0);
     const auto tracking_finish = Clock::now();
     const auto snapshot_time = Clock::now();
     const double frame_seconds = std::chrono::duration<double>(snapshot_time - previous_frame).count();
     previous_frame = snapshot_time;
     const double inst_fps = frame_seconds > 0 ? 1 / frame_seconds : 0;
+    if (inst_fps > 0.0 && std::isfinite(inst_fps)) {
+      smoothed_fps = (smoothed_fps > 0.0) ? (0.85 * smoothed_fps + 0.15 * inst_fps) : inst_fps;
+    }
     const double detection_ms =
       std::chrono::duration<double, std::milli>(tracking_start - detection_start).count();
     const double tracker_ms =
@@ -1107,7 +1362,16 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
         const cv::Point2f image_center(image.cols / 2.0f, image.rows / 2.0f);
         observations.reserve(detections.size());
         for (const auto & armor : detections) {
-          const auto xyz_in_gimbal = solver.solve_gimbal_xyz(armor);
+          // Tracking can reorder or filter its copy. Keep all original detections in telemetry.
+          const auto matched = std::find_if(armors.begin(), armors.end(), [&](const auto & a) {
+            return a.center == armor.center && a.name == armor.name && a.type == armor.type;
+          });
+          std::optional<Eigen::Vector3d> xyz_in_gimbal;
+          if (matched != armors.end() && matched->xyz_in_gimbal.allFinite() &&
+              matched->xyz_in_gimbal.squaredNorm() > 1e-6)
+            xyz_in_gimbal = matched->xyz_in_gimbal;
+          else
+            xyz_in_gimbal = solver.solve_gimbal_xyz(armor);
           if (!xyz_in_gimbal) continue;
           const Eigen::Vector3d ypd = tools::xyz2ypd(*xyz_in_gimbal);
           if (!ypd.allFinite()) continue;
@@ -1136,11 +1400,12 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
         }
       }
       tools::omni::plot(data);
-      tools::omni::image(image, "camera_feed");
-      if (snapshot_time - last_omni_markers >= 50ms) {
+      const auto upload_time = Clock::now();
+      if (upload_time - last_omni_markers >= 50ms) {
+        tools::omni::image(image, "camera_feed");
         publish_omni_markers(target, view ? *view : PlanView{}, pose_valid,
           solver.R_gimbal2world());
-        last_omni_markers = snapshot_time;
+        last_omni_markers = upload_time;
       }
       if (tracker_state != last_omni_tracker_state) {
         tools::omni::log("INFO", fmt::format("tracker -> {}", tracker_state));
@@ -1163,6 +1428,18 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     GuiSnapshot snapshot;
     snapshot.image = image;
     snapshot.detections = std::move(detections);
+    if (target) {
+      const auto & data = target->ekf().data;
+      const auto metric = [&](const char * key, double factor = 1.0) -> std::optional<double> {
+        const auto it = data.find(key);
+        if (it == data.end() || !std::isfinite(it->second)) return std::nullopt;
+        return it->second * factor;
+      };
+      snapshot.nis = metric("nis");
+      snapshot.nis_fail_rate = metric("recent_nis_failures");
+      snapshot.res_yaw_deg = metric("residual_yaw", degrees);
+      snapshot.res_pitch_deg = metric("residual_pitch", degrees);
+    }
     snapshot.target = std::move(target);
     snapshot.view = std::move(*view);
     snapshot.feedback = feedback;
@@ -1170,12 +1447,10 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     snapshot.armor_q = armor_q;
     snapshot.pose_valid = pose_valid;
     snapshot.speed = speed;
-    snapshot.board_speed = board_speed;
     snapshot.use_default = use_default;
-    snapshot.fps = inst_fps;
+    snapshot.fps = smoothed_fps;
     snapshot.detection_ms = detection_ms;
     snapshot.tracker_ms = tracker_ms;
-    snapshot.read_age = read_age;
     snapshot.image_age = image_age;
     snapshot.tracker_state = tracker_state;
     if (detect_timing) snapshot.detect_profile = yolo.timing();

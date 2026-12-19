@@ -6,6 +6,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 ONNX="${ONNX:-$REPO_ROOT/assets/0708.onnx}"
 PRECISION="${PRECISION:-fp16}"
+FP16_IO=0
 ENGINE="${ENGINE:-}"
 TRTEXEC="${TRTEXEC:-}"
 FORCE="${FORCE:-0}"
@@ -15,7 +16,8 @@ usage() {
 用法: build_engine.sh [选项]
   --onnx <path>       ONNX 模型（默认 assets/0708.onnx）
   --engine <path>     输出 Engine（默认 assets/0708_<precision>.engine）
-  --precision fp16|fp32   （默认 fp16）
+  --precision fp16|int8|fp32   默认 fp16，int8 同时启用 fp16 回退
+  --fp16-io           使用 FP16 CHW 格式的输入和输出
   --trtexec <path>    trtexec 路径（默认从 PATH 或 /usr/src/tensorrt/bin 查找）
   --force             已存在 Engine 时强制重建
   -h, --help          显示帮助
@@ -30,7 +32,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --onnx) ONNX="${2:?--onnx 需要路径}"; shift 2 ;;
     --engine) ENGINE="${2:?--engine 需要路径}"; shift 2 ;;
-    --precision) PRECISION="${2:?--precision 需要 fp16 或 fp32}"; shift 2 ;;
+    --precision) PRECISION="${2:?--precision 需要 fp16、int8 或 fp32}"; shift 2 ;;
+    --fp16-io) FP16_IO=1; shift ;;
     --trtexec) TRTEXEC="${2:?--trtexec 需要路径}"; shift 2 ;;
     --force) FORCE=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -38,7 +41,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ "$PRECISION" == "fp16" || "$PRECISION" == "fp32" ]] || die "precision 只能是 fp16 或 fp32"
+case "$PRECISION" in
+  fp16) precision_args=(--fp16) ;;
+  int8) precision_args=(--int8 --fp16) ;;
+  fp32) precision_args=() ;;
+  *) die "precision 只能是 fp16、int8 或 fp32" ;;
+esac
 [[ -s "$ONNX" ]] || die "找不到 ONNX：$ONNX（先在 x86 上运行 scripts/trt/prepare_model.sh 并同步到 NX）"
 [[ -n "$ENGINE" ]] || ENGINE="$REPO_ROOT/assets/0708_${PRECISION}.engine"
 
@@ -73,8 +81,10 @@ help_output="$("$TRTEXEC" --help 2>&1)" || die "无法读取 trtexec --help"
 
 mkdir -p "$(dirname "$ENGINE")"
 log_file="${ENGINE%.engine}.build.log"
-args=(--onnx="$ONNX" --saveEngine="$ENGINE" --skipInference)
-[[ "$PRECISION" == "fp16" ]] && args+=(--fp16)
+args=(--onnx="$ONNX" --saveEngine="$ENGINE" --skipInference "${precision_args[@]}")
+if [[ "$FP16_IO" == "1" ]]; then
+  args+=(--inputIOFormats=fp16:chw --outputIOFormats=fp16:chw)
+fi
 
 log "执行：$TRTEXEC ${args[*]}"
 log "日志：$log_file"

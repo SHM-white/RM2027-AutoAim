@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <random>
+#include <thread>
 
 #include "tasks/auto_aim/classifier.hpp"
 #include "tools/img_tools.hpp"
@@ -39,6 +40,9 @@ YOLOV8::YOLOV8(const std::string & config_path, bool debug)
   // Optional override for models that do not use the default 2 classes.
   if (yaml["class_num"]) class_num_ = yaml["class_num"].as<int>();
 
+  letterbox_input_ = cv::Mat::zeros(416, 416, CV_8UC3);
+  row_ptr_.resize(4 + class_num_ + 8);
+
   if (tools::is_onnx_model(model_path_)) {
     // ONNX -> OpenCV DNN (CUDA when device: GPU and ENABLE_CUDA_DNN is on)
     net_ = cv::dnn::readNetFromONNX(model_path_);
@@ -64,8 +68,22 @@ YOLOV8::YOLOV8(const std::string & config_path, bool debug)
       .scale(255.0);
 
     model = ppp.build();
-    compiled_model_ = core_.compile_model(
-      model, device_, ov::hint::performance_mode(ov::hint::PerformanceMode::LATENCY));
+    const int openvino_num_threads = yaml["openvino_num_threads"].as<int>(0);
+    ov::AnyMap compile_props;
+    compile_props[ov::hint::performance_mode.name()] = ov::hint::PerformanceMode::LATENCY;
+    compile_props[ov::hint::execution_mode.name()] = ov::hint::ExecutionMode::PERFORMANCE;
+    if (device_ == "CPU" || device_ == "cpu") {
+      compile_props[ov::streams::num.name()] = ov::streams::Num(1);
+      int num_threads = openvino_num_threads;
+      if (num_threads <= 0 && std::thread::hardware_concurrency() > 8) {
+        num_threads = 6;
+      }
+      if (num_threads > 0) {
+        compile_props[ov::inference_num_threads.name()] = num_threads;
+      }
+    }
+    compiled_model_ = core_.compile_model(model, device_, compile_props);
+    infer_request_ = compiled_model_.create_infer_request();
 #else
     throw std::runtime_error(
       "OpenVINO backend is disabled at build time; provide an .onnx model for CUDA DNN (got: " +
@@ -114,31 +132,32 @@ std::list<Armor> YOLOV8::detect(const cv::Mat & raw_img, int frame_count)
   auto w = static_cast<int>(bgr_img.cols * scale);
 
   profiler_.mark(DetectStage::roi);
-  // preproces
-  auto input = cv::Mat(416, 416, CV_8UC3, cv::Scalar(0, 0, 0));
-  auto roi = cv::Rect(0, 0, w, h);
-  cv::resize(bgr_img, input(roi), {w, h});
+  if (w != last_resize_w_ || h != last_resize_h_) {
+    letterbox_input_.setTo(cv::Scalar::all(0));
+    last_resize_w_ = w;
+    last_resize_h_ = h;
+  }
+  cv::resize(bgr_img, letterbox_input_(cv::Rect(0, 0, w, h)), {w, h});
   profiler_.mark(DetectStage::resize);
 
   cv::Mat output;
   if (use_openvino_) {
 #ifdef SPVISION_WITH_OPENVINO
-    ov::Tensor input_tensor(ov::element::u8, {1, 416, 416, 3}, input.data);
+    ov::Tensor input_tensor(ov::element::u8, {1, 416, 416, 3}, letterbox_input_.data);
     profiler_.mark(DetectStage::pack);
-    auto infer_request = compiled_model_.create_infer_request();
-    profiler_.mark(DetectStage::request);
-    infer_request.set_input_tensor(input_tensor);
+    infer_request_.set_input_tensor(input_tensor);
     profiler_.mark(DetectStage::bind);
-    infer_request.infer();
+    infer_request_.infer();
     profiler_.mark(DetectStage::forward);
 
-    auto output_tensor = infer_request.get_output_tensor();
+    auto output_tensor = infer_request_.get_output_tensor();
     auto output_shape = output_tensor.get_shape();
-    output = cv::Mat(output_shape[1], output_shape[2], CV_32F, output_tensor.data()).clone();
+    output = cv::Mat(output_shape[1], output_shape[2], CV_32F, output_tensor.data<float>());
     profiler_.mark(DetectStage::output);
 #endif
   } else {
-    cv::Mat blob = cv::dnn::blobFromImage(input, 1.0 / 255.0, cv::Size(), cv::Scalar(), true);
+    cv::Mat blob = cv::dnn::blobFromImage(
+      letterbox_input_, 1.0 / 255.0, cv::Size(), cv::Scalar(), true);
     profiler_.mark(DetectStage::pack);
     net_.setInput(blob);
     profiler_.mark(DetectStage::bind);
@@ -154,53 +173,50 @@ std::list<Armor> YOLOV8::detect(const cv::Mat & raw_img, int frame_count)
 std::list<Armor> YOLOV8::parse(
   double scale, cv::Mat & output, const cv::Mat & bgr_img, int frame_count)
 {
-  // for each row: xywh + classess
-  cv::transpose(output, output);
+  const int keypoint_start = 4 + class_num_;
+  for (int c = 0; c < keypoint_start + 8; ++c) row_ptr_[c] = output.ptr<float>(c);
   profiler_.mark(DetectStage::layout);
 
   std::vector<int> ids;
   std::vector<float> confidences;
   std::vector<cv::Rect> boxes;
   std::vector<std::vector<cv::Point2f>> armors_key_points;
-  for (int r = 0; r < output.rows; r++) {
-    auto xywh = output.row(r).colRange(0, 4);
-    auto scores = output.row(r).colRange(4, 4 + class_num_);
-    auto one_key_points = output.row(r).colRange(4 + class_num_, 4 + class_num_ + 8);
-
-    std::vector<cv::Point2f> armor_key_points;
-
-    double score;
-    cv::Point max_point;
-    cv::minMaxLoc(scores, nullptr, &score, nullptr, &max_point);
-
+  for (int j = 0; j < output.cols; ++j) {
+    int best_class = 0;
+    float score = row_ptr_[4][j];
+    for (int c = 5; c < keypoint_start; ++c) {
+      const float value = row_ptr_[c][j];
+      if (value > score) {
+        score = value;
+        best_class = c - 4;
+      }
+    }
     if (score < score_threshold_) continue;
 
-    auto x = xywh.at<float>(0);
-    auto y = xywh.at<float>(1);
-    auto w = xywh.at<float>(2);
-    auto h = xywh.at<float>(3);
-    auto left = static_cast<int>((x - 0.5 * w) / scale);
-    auto top = static_cast<int>((y - 0.5 * h) / scale);
-    auto width = static_cast<int>(w / scale);
-    auto height = static_cast<int>(h / scale);
+    const float x = row_ptr_[0][j], y = row_ptr_[1][j];
+    const float w = row_ptr_[2][j], h = row_ptr_[3][j];
+    const int left = static_cast<int>((x - 0.5 * w) / scale);
+    const int top = static_cast<int>((y - 0.5 * h) / scale);
+    const int width = static_cast<int>(w / scale);
+    const int height = static_cast<int>(h / scale);
 
-    for (int i = 0; i < 4; i++) {
-      float x = one_key_points.at<float>(0, i * 2 + 0) / scale;
-      float y = one_key_points.at<float>(0, i * 2 + 1) / scale;
-      cv::Point2f kp = {x, y};
-      armor_key_points.push_back(kp);
+    armors_key_points.emplace_back(4);
+    auto & points = armors_key_points.back();
+    for (int i = 0; i < 4; ++i) {
+      const int c = keypoint_start + 2 * i;
+      points[i].x = row_ptr_[c][j] / scale;
+      points[i].y = row_ptr_[c + 1][j] / scale;
     }
-    ids.emplace_back(max_point.x);
+    ids.emplace_back(best_class);
     confidences.emplace_back(score);
     boxes.emplace_back(left, top, width, height);
-    armors_key_points.emplace_back(armor_key_points);
   }
 
   profiler_.mark(DetectStage::decode);
   std::vector<int> indices;
   cv::dnn::NMSBoxes(boxes, confidences, score_threshold_, nms_threshold_, indices);
   profiler_.mark(DetectStage::nms);
-  profiler_.candidates(output.rows, static_cast<int>(boxes.size()), static_cast<int>(indices.size()));
+  profiler_.candidates(output.cols, static_cast<int>(boxes.size()), static_cast<int>(indices.size()));
 
   std::list<Armor> armors;
   for (const auto & i : indices) {

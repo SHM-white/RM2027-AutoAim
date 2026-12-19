@@ -2,6 +2,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include <stdexcept>
@@ -27,6 +28,16 @@ Solver::Solver(const std::string & config_path) : R_gimbal2world_(Eigen::Matrix3
   Eigen::Matrix<double, 1, 5> distort_coeffs(distort_coeffs_data.data());
   cv::eigen2cv(camera_matrix, camera_matrix_);
   cv::eigen2cv(distort_coeffs, distort_coeffs_);
+  fx_ = camera_matrix(0, 0);
+  fy_ = camera_matrix(1, 1);
+  cx_ = camera_matrix(0, 2);
+  cy_ = camera_matrix(1, 2);
+  k1_ = distort_coeffs[0];
+  k2_ = distort_coeffs[1];
+  p1_ = distort_coeffs[2];
+  p2_ = distort_coeffs[3];
+  k3_ = distort_coeffs[4];
+  has_distortion_ = distort_coeffs.cwiseAbs().maxCoeff() > 1e-12;
 }
 
 Eigen::Matrix3d Solver::R_gimbal2world() const { return R_gimbal2world_; }
@@ -203,28 +214,106 @@ double Solver::oupost_reprojection_error(Armor armor, const double & pitch)
   return error;
 }
 
+double Solver::project_yaw_error(
+  double yaw, double sin_p, double cos_p, const Eigen::Matrix3d & R_world2cam,
+  const Eigen::Vector3d & t_armor2cam, const Eigen::Vector3d obj[4], const double obs_x[4],
+  const double obs_y[4]) const
+{
+  const double sy = std::sin(yaw), cy = std::cos(yaw);
+  const Eigen::Matrix3d R_a2w{
+    {cy * cos_p, -sy, cy * sin_p},
+    {sy * cos_p, cy, sy * sin_p},
+    {-sin_p, 0, cos_p}};
+  const Eigen::Matrix3d R_a2c = R_world2cam * R_a2w;
+  double error = 0.0;
+  for (int k = 0; k < 4; ++k) {
+    const Eigen::Vector3d p = R_a2c * obj[k] + t_armor2cam;
+    if (p.z() <= 1e-4) return 1e9;
+    const double inv_z = 1.0 / p.z();
+    const double x = p.x() * inv_z, y = p.y() * inv_z;
+    double xd = x, yd = y;
+    if (has_distortion_) {
+      const double xx = x * x, yy = y * y, xy2 = 2.0 * x * y;
+      const double r2 = xx + yy;
+      const double radial = 1.0 + r2 * (k1_ + r2 * (k2_ + r2 * k3_));
+      xd = x * radial + p1_ * xy2 + p2_ * (r2 + 2.0 * xx);
+      yd = y * radial + p1_ * (r2 + 2.0 * yy) + p2_ * xy2;
+    }
+    const double dx = fx_ * xd + cx_ - obs_x[k];
+    const double dy = fy_ * yd + cy_ - obs_y[k];
+    error += std::sqrt(dx * dx + dy * dy);
+  }
+  return error;
+}
+
 void Solver::optimize_yaw(Armor & armor) const
 {
-  Eigen::Vector3d gimbal_ypr = tools::eulers(R_gimbal2world_, 2, 1, 0);
+  constexpr double deg = CV_PI / 180.0;
+  const Eigen::Vector3d gimbal_ypr = tools::eulers(R_gimbal2world_, 2, 1, 0);
+  const Eigen::Matrix3d R_world2cam = R_camera2gimbal_.transpose() * R_gimbal2world_.transpose();
+  const Eigen::Vector3d t_armor2cam =
+    R_world2cam * armor.xyz_in_world - R_camera2gimbal_.transpose() * t_camera2gimbal_;
+  const double pitch = (armor.name == ArmorName::outpost ? -15.0 : 15.0) * deg;
+  const double sin_p = std::sin(pitch), cos_p = std::cos(pitch);
+  const auto & corners = armor_object_points(armor.type, armor.name);
+  Eigen::Vector3d obj[4];
+  double obs_x[4], obs_y[4];
+  for (int k = 0; k < 4; ++k) {
+    obj[k] = Eigen::Vector3d(corners[k].x, corners[k].y, corners[k].z);
+    obs_x[k] = armor.points[k].x;
+    obs_y[k] = armor.points[k].y;
+  }
 
-  constexpr double SEARCH_RANGE = 140;  // degree
-  auto yaw0 = tools::limit_rad(gimbal_ypr[0] - SEARCH_RANGE / 2 * CV_PI / 180.0);
+  // Keep the search interval continuous across the +/- pi boundary.
+  const auto yaw_at = [&](int i) { return gimbal_ypr[0] + (-70 + 5 * i) * deg; };
+  const auto error_at = [&](double yaw) {
+    return project_yaw_error(yaw, sin_p, cos_p, R_world2cam, t_armor2cam, obj, obs_x, obs_y);
+  };
+  double errors[29];
+  int first = 0;
+  for (int i = 0; i <= 28; ++i) {
+    errors[i] = error_at(yaw_at(i));
+    if (errors[i] < errors[first]) first = i;
+  }
 
-  auto min_error = 1e10;
-  auto best_yaw = armor.ypr_in_world[0];
+  int second = -1;
+  for (int i = 0; i <= 28; ++i) {
+    if (std::abs(i - first) < 4 || errors[i] > 1.5 * errors[first]) continue;
+    if (i > 0 && errors[i] > errors[i - 1]) continue;
+    if (i < 28 && errors[i] > errors[i + 1]) continue;
+    if (second < 0 || errors[i] < errors[second]) second = i;
+  }
 
-  for (int i = 0; i < SEARCH_RANGE; i++) {
-    double yaw = tools::limit_rad(yaw0 + i * CV_PI / 180.0);
-    auto error = armor_reprojection_error(armor, yaw, (i - SEARCH_RANGE / 2) * CV_PI / 180.0);
-
-    if (error < min_error) {
-      min_error = error;
-      best_yaw = yaw;
+  double best_yaw = yaw_at(first), best_error = errors[first];
+  constexpr double phi = 0.6180339887498949;
+  for (int i : {first, second}) {
+    if (i < 0) break;
+    double left = yaw_at(std::max(0, i - 1)), right = yaw_at(std::min(28, i + 1));
+    double a = right - phi * (right - left), b = left + phi * (right - left);
+    double fa = error_at(a), fb = error_at(b);
+    for (int step = 0; step < 12; ++step) {
+      if (fa <= fb) {
+        right = b;
+        b = a;
+        fb = fa;
+        a = right - phi * (right - left);
+        fa = error_at(a);
+      } else {
+        left = a;
+        a = b;
+        fa = fb;
+        b = left + phi * (right - left);
+        fb = error_at(b);
+      }
+    }
+    if (std::min(fa, fb) < best_error) {
+      best_error = std::min(fa, fb);
+      best_yaw = fa <= fb ? a : b;
     }
   }
 
   armor.yaw_raw = armor.ypr_in_world[0];
-  armor.ypr_in_world[0] = best_yaw;
+  armor.ypr_in_world[0] = tools::limit_rad(best_yaw);
 }
 
 double Solver::SJTU_cost(
@@ -259,17 +348,6 @@ double Solver::SJTU_cost(
     cost += std::sqrt(cost_i);
   }
   return cost;
-}
-
-double Solver::armor_reprojection_error(
-  const Armor & armor, double yaw, const double & inclined) const
-{
-  auto image_points = reproject_armor(armor.xyz_in_world, yaw, armor.type, armor.name);
-  auto error = 0.0;
-  for (int i = 0; i < 4; i++) error += cv::norm(armor.points[i] - image_points[i]);
-  // auto error = SJTU_cost(image_points, armor.points, inclined);
-
-  return error;
 }
 
 // 世界坐标到像素坐标的转换

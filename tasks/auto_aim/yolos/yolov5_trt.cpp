@@ -6,11 +6,12 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "tools/img_tools.hpp"
@@ -232,14 +233,16 @@ void YOLOV5TRT::load_engine()
   if (input_index_ < 0 || output_index_ < 0)
     throw std::runtime_error("[trt] Engine must expose exactly one input and one output");
 
-  // The preprocessing below is hard-wired to 640x640 NCHW RGB; refuse anything else.
   const bool input_ok = input_dims_.nbDims == 4 && input_dims_.d[0] == 1 && input_dims_.d[1] == 3 &&
-    input_dims_.d[2] == 640 && input_dims_.d[3] == 640;
+    input_dims_.d[2] > 0 && input_dims_.d[3] > 0;
   if (!input_ok)
     throw std::runtime_error(
-      fmt::format(
-        "[trt] Unexpected input shape {} (want [1, 3, 640, 640]); rebuild the engine from 0708.onnx",
-        dims_to_string(input_dims_)));
+      fmt::format("[trt] Expected [1, 3, H, W] with positive H and W, got {}",
+                  dims_to_string(input_dims_)));
+
+  input_h_ = static_cast<int>(input_dims_.d[2]);
+  input_w_ = static_cast<int>(input_dims_.d[3]);
+  letterbox_input_ = cv::Mat::zeros(input_h_, input_w_, CV_8UC3);
 
   const std::size_t input_elem_size = data_type_size(input_type_);
   if (input_elem_size == 0 || (input_type_ != nvinfer1::DataType::kFLOAT &&
@@ -296,40 +299,25 @@ void YOLOV5TRT::enqueue()
 
 void YOLOV5TRT::pack_input(const cv::Mat & bgr_canvas)
 {
-  // Same normalisation as the OpenCV DNN path: BGR u8 -> RGB f32 / 255, NCHW.
-  cv::Mat rgb;
-  cv::cvtColor(bgr_canvas, rgb, cv::COLOR_BGR2RGB);
-  cv::Mat rgb_f;
-  rgb.convertTo(rgb_f, CV_32F, 1.0 / 255.0);
-
-  std::vector<cv::Mat> planes;
-  cv::split(rgb_f, planes);
-
-  const std::size_t elem_size = data_type_size(input_type_);
-  const std::size_t plane_bytes = planes[0].total() * elem_size;
-  auto * dst = static_cast<std::uint8_t *>(input_host_);
-  for (int c = 0; c < 3; ++c) {
-    if (input_type_ == nvinfer1::DataType::kFLOAT) {
-      std::memcpy(dst + c * plane_bytes, planes[c].data, plane_bytes);
-    } else {
-      cv::Mat half;
-      planes[c].convertTo(half, CV_16F);
-      std::memcpy(dst + c * plane_bytes, half.data, plane_bytes);
+  const auto pack = [&](auto * red) {
+    using T = std::remove_pointer_t<decltype(red)>;
+    constexpr float norm = 1.0f / 255.0f;
+    const std::size_t plane = bgr_canvas.total();
+    T * green = red + plane;
+    T * blue = green + plane;
+    for (int y = 0; y < bgr_canvas.rows; ++y) {
+      const auto * src = bgr_canvas.ptr<std::uint8_t>(y);
+      for (int x = 0; x < bgr_canvas.cols; ++x, src += 3) {
+        *red++ = T(src[2] * norm);
+        *green++ = T(src[1] * norm);
+        *blue++ = T(src[0] * norm);
+      }
     }
-  }
-}
-
-cv::Mat YOLOV5TRT::fetch_output()
-{
-  cv::Mat result;
-  if (output_type_ == nvinfer1::DataType::kFLOAT) {
-    result = cv::Mat(output_rows_, output_cols_, CV_32F, output_host_).clone();
-  } else {
-    // FP16 engines may keep the output in half precision; never assume float32.
-    cv::Mat half(output_rows_, output_cols_, CV_16F, output_host_);
-    half.convertTo(result, CV_32F);
-  }
-  return result;
+  };
+  if (input_type_ == nvinfer1::DataType::kFLOAT)
+    pack(static_cast<float *>(input_host_));
+  else
+    pack(static_cast<cv::float16_t *>(input_host_));
 }
 
 std::vector<InferenceGraph> YOLOV5TRT::inference_graphs()
@@ -360,20 +348,21 @@ std::list<Armor> YOLOV5TRT::detect(const cv::Mat & raw_img, int frame_count)
     bgr_img = raw_img;
   }
 
-  auto x_scale = static_cast<double>(640) / bgr_img.rows;
-  auto y_scale = static_cast<double>(640) / bgr_img.cols;
-  auto scale = std::min(x_scale, y_scale);
+  const double scale = std::min(double(input_h_) / bgr_img.rows, double(input_w_) / bgr_img.cols);
   auto h = static_cast<int>(bgr_img.rows * scale);
   auto w = static_cast<int>(bgr_img.cols * scale);
 
   profiler_.mark(DetectStage::roi);
   // 与 OpenVINO / OpenCV DNN 原实现一致：左上角放置，黑色填充
-  auto input = cv::Mat(640, 640, CV_8UC3, cv::Scalar(0, 0, 0));
-  auto roi = cv::Rect(0, 0, w, h);
-  cv::resize(bgr_img, input(roi), {w, h});
+  if (w != last_resize_w_ || h != last_resize_h_) {
+    letterbox_input_.setTo(cv::Scalar::all(0));
+    last_resize_w_ = w;
+    last_resize_h_ = h;
+  }
+  cv::resize(bgr_img, letterbox_input_(cv::Rect(0, 0, w, h)), {w, h});
   profiler_.mark(DetectStage::resize);
 
-  pack_input(input);
+  pack_input(letterbox_input_);
   profiler_.mark(DetectStage::pack);
 
   const bool timed = profiler_.active();
@@ -414,7 +403,8 @@ std::list<Armor> YOLOV5TRT::detect(const cv::Mat & raw_img, int frame_count)
     });
   }
 
-  auto output = fetch_output();
+  const int depth = output_type_ == nvinfer1::DataType::kHALF ? CV_16F : CV_32F;
+  cv::Mat output(output_rows_, output_cols_, depth, output_host_);
   profiler_.mark(DetectStage::output);
 
   return parse(scale, output, raw_img, frame_count);
@@ -423,59 +413,57 @@ std::list<Armor> YOLOV5TRT::detect(const cv::Mat & raw_img, int frame_count)
 std::list<Armor> YOLOV5TRT::parse(
   double scale, cv::Mat & output, const cv::Mat & bgr_img, int frame_count)
 {
-  // for each row: 8 corner values + confidence + color scores + number scores
+  const float logit_thresh = std::log(score_threshold_ / (1.0f - score_threshold_));
+  const float inv_scale = static_cast<float>(1.0 / scale);
   std::vector<int> color_ids, num_ids;
   std::vector<float> confidences;
   std::vector<cv::Rect> boxes;
   std::vector<std::vector<cv::Point2f>> armors_key_points;
-  for (int r = 0; r < output.rows; r++) {
-    double score = output.at<float>(r, 8);
-    score = sigmoid(score);
-
-    if (score < score_threshold_) continue;
-
-    std::vector<cv::Point2f> armor_key_points;
-
-    //颜色和类别独热向量
-    cv::Mat color_scores = output.row(r).colRange(9, 13);     //color
-    cv::Mat classes_scores = output.row(r).colRange(13, 22);  //num
-    cv::Point class_id, color_id;
-    int _class_id, _color_id;
-    double score_color, score_num;
-    cv::minMaxLoc(classes_scores, NULL, &score_num, NULL, &class_id);
-    cv::minMaxLoc(color_scores, NULL, &score_color, NULL, &color_id);
-    _class_id = class_id.x;
-    _color_id = color_id.x;
-
-    // 原始顺序 TL, BL, BR, TR -> Armor.points 顺序 TL, TR, BR, BL
-    armor_key_points.push_back(
-      cv::Point2f(output.at<float>(r, 0) / scale, output.at<float>(r, 1) / scale));
-    armor_key_points.push_back(
-      cv::Point2f(output.at<float>(r, 6) / scale, output.at<float>(r, 7) / scale));
-    armor_key_points.push_back(
-      cv::Point2f(output.at<float>(r, 4) / scale, output.at<float>(r, 5) / scale));
-    armor_key_points.push_back(
-      cv::Point2f(output.at<float>(r, 2) / scale, output.at<float>(r, 3) / scale));
-
-    float min_x = armor_key_points[0].x;
-    float max_x = armor_key_points[0].x;
-    float min_y = armor_key_points[0].y;
-    float max_y = armor_key_points[0].y;
-
-    for (int i = 1; i < armor_key_points.size(); i++) {
-      if (armor_key_points[i].x < min_x) min_x = armor_key_points[i].x;
-      if (armor_key_points[i].x > max_x) max_x = armor_key_points[i].x;
-      if (armor_key_points[i].y < min_y) min_y = armor_key_points[i].y;
-      if (armor_key_points[i].y > max_y) max_y = armor_key_points[i].y;
+  const auto decode = [&](const float * row) {
+    const float score = sigmoid(row[8]);
+    int color_id = 0, class_id = 0;
+    for (int i = 1; i < 4; ++i) {
+      if (row[9 + i] > row[9 + color_id]) color_id = i;
+    }
+    for (int i = 1; i < 9; ++i) {
+      if (row[13 + i] > row[13 + class_id]) class_id = i;
     }
 
-    cv::Rect rect(min_x, min_y, max_x - min_x, max_y - min_y);
-
-    color_ids.emplace_back(_color_id);
-    num_ids.emplace_back(_class_id);
-    boxes.emplace_back(rect);
+    // TL, BL, BR, TR -> TL, TR, BR, BL
+    armors_key_points.push_back({
+      {row[0] * inv_scale, row[1] * inv_scale},
+      {row[6] * inv_scale, row[7] * inv_scale},
+      {row[4] * inv_scale, row[5] * inv_scale},
+      {row[2] * inv_scale, row[3] * inv_scale}});
+    const auto & points = armors_key_points.back();
+    float min_x = points[0].x, max_x = points[0].x;
+    float min_y = points[0].y, max_y = points[0].y;
+    for (int i = 1; i < 4; ++i) {
+      min_x = std::min(min_x, points[i].x);
+      max_x = std::max(max_x, points[i].x);
+      min_y = std::min(min_y, points[i].y);
+      max_y = std::max(max_y, points[i].y);
+    }
+    color_ids.emplace_back(color_id);
+    num_ids.emplace_back(class_id);
+    boxes.emplace_back(min_x, min_y, max_x - min_x, max_y - min_y);
     confidences.emplace_back(score);
-    armors_key_points.emplace_back(armor_key_points);
+  };
+
+  if (output.depth() == CV_16F) {
+    float row[22];
+    for (int r = 0; r < output.rows; ++r) {
+      const auto * half = output.ptr<cv::float16_t>(r);
+      if (static_cast<float>(half[8]) < logit_thresh) continue;
+      for (int c = 0; c < 22; ++c) row[c] = static_cast<float>(half[c]);
+      decode(row);
+    }
+  } else {
+    for (int r = 0; r < output.rows; ++r) {
+      const float * row = output.ptr<float>(r);
+      if (row[8] < logit_thresh) continue;
+      decode(row);
+    }
   }
 
   profiler_.mark(DetectStage::decode);
