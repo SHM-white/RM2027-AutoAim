@@ -1,0 +1,82 @@
+enemy_color: red
+classify_model: assets/tiny_resnet.onnx
+device: CPU
+min_confidence: 0.6
+yolo_name: yolov5
+yolov5_trt_model_path: assets/0708_fp16.engine
+class_num: 38
+use_traditional: true
+roi: {x: 420, y: 50, width: 600, height: 600}
+use_roi: false
+threshold: 120
+max_angle_error: 45
+min_lightbar_ratio: 1.5
+max_lightbar_ratio: 20
+min_lightbar_length: 8
+min_armor_ratio: 1
+max_armor_ratio: 5
+max_side_ratio: 1.5
+max_rectangular_error: 25
+min_detect_count: 5
+max_temp_lost_count: 15
+outpost_max_temp_lost_count: 75
+ekf_v1: 4.0
+ekf_v2: 144.0
+ekf_outpost_v1: 10.0
+ekf_outpost_v2: 0.1
+ekf_r_yaw: 0.000144
+ekf_r_pitch: 0.0001
+ekf_r_distance_log_coeff: 0.5
+ekf_r_distance_base: 0.25
+ekf_r_armor_yaw_log_coeff: 0.005
+ekf_r_armor_yaw_base: 0.09
+ekf_p0_normal: [1, 4, 1, 4, 1, 1, 0.4, 100, 0.0004, 0.0001, 0.0004]
+ekf_p0_balance: [1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1]
+ekf_p0_outpost: [1, 64, 1, 64, 1, 81, 0.4, 100, 1e-4, 0, 0]
+ekf_p0_base: [1, 64, 1, 64, 1, 64, 0.4, 100, 1e-4, 0, 0]
+ekf_nis_threshold: 2.0
+ekf_nees_threshold: 2.0
+ekf_nis_window: 100
+ekf_nis_bad_rate: 0.4
+yaw_offset: 0.0
+pitch_offset: 0.0
+comming_angle: 55
+leaving_angle: 20
+decision_speed: 7
+high_speed_delay_time: 0.04
+low_speed_delay_time: 0.04
+first_tolerance: 3
+second_tolerance: 2
+judge_distance: 2
+auto_fire: true
+camera_name: sim_socket
+exposure_ms: 5.84
+gain: 16.98
+vid_pid: 2bdf:0001
+R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+camera_matrix: [1728.4999981630451, 0.0, 719.5, 0.0, 1728.4999981630451, 539.5, 0.0, 0.0, 1.0]
+distort_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+R_camera2gimbal: [0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0]
+t_camera2gimbal: [0.165, 0.0, 0.034999999999999976]
+com_port: /tmp/rm_sentry_mpc
+nav_com_port: /dev/ttyUSB1
+ipc_socket_path: /tmp/rm_sentry/vision.sock
+yaw_kp: 0
+yaw_kd: 0
+pitch_kp: 0
+pitch_kd: 0
+default_bullet_speed: 15.0
+fire_thresh: 0.012
+max_yaw_acc: 30
+Q_yaw: [9e6, 0]
+R_yaw: [1]
+max_pitch_acc: 30
+Q_pitch: [9e6, 0]
+R_pitch: [1]
+model: assets/yolo11_buff_int8.xml
+fire_gap_time: 0.7
+predict_time: 0.12
+remote_logger: {sender_name: sentry_auto_aim, control_port: 15000, beacon_port: 15999, enable_remote: true, enable_local: true, log_dir: logs, var_buffer_size: 1024, img_buffer_size: 10, img_width: 640,
+  img_quality: 60, heartbeat_interval_ms: 500, app: normal, beacon_interval_ms: 1000, head_timeout_ms: 2000}
+sim_camera_socket: /tmp/rm_sentry_cam.sock
+yolov5_model_path: assets/yolov5.xml
