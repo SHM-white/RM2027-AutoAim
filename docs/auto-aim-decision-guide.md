@@ -19,10 +19,10 @@
    - `DecisionInvincible`：无敌名单（按装甲板/兵种 ID）。
 5. 决策**不能直接控制云台**，也不能通过 UDS 强制开火。`fire_enable=1` 只是“允许开火”，视觉还要同时满足自己的锁定、瞄准误差、`auto_fire` 配置等条件。最终云台执行由视觉通过 `com_port` 的 AB 串口完成。
 6. 追击、底盘运动、比赛阶段/血量、自身定位由决策负责。视觉不掌握场地系，不转发裁判帧。
-7. **接入前必须注意的 3 个当前代码现实**：
+7. **接入前必须注意的 2 个当前代码现实**：
    - `configs/sentry.yaml` 默认 `auto_fire: false`，不改为 `true` 时决策发 `fire_enable=1` 也不会开火。
-   - Release（`NDEBUG`）构建的 `sentry.cpp` 仍有 `game_progress == 4` 总门控；当前新串口链路视觉收不到裁判帧，`game_progress` 恒为 0，会导致 Release 下视觉**既不控制云台也不开火**。见 §7。
    - 视觉默认硬编码剔除 **5 号步兵**和**前哨站**，决策白名单选这两个 ID 无效。
+   - Release 构建残留的 `game_progress == 4` 总门控已移除；开火仅由决策 `DecisionCommand` 可选门控加视觉 `Shooter`/`auto_fire`/电控约束决定。
 
 ---
 
@@ -93,9 +93,8 @@
    - `dec = ipc.command()`（断线或超过 500 ms 没收到 `DecisionCommand` 时返回全 0）；
    - `allow_fire = dec.fire_enable != 0 && dec.mode != Retreat(3)`；
    - 非 `lost` 时 `command.shoot = shooter.shoot(...) && allow_fire`，否则 `false`。
-8. **Release 构建专属门控**（`#ifdef NDEBUG`）：`game_progress != 4` 时强制 `command.control=false; command.shoot=false`。
-9. `gimbal.send(command)` 发 AB 29B 控制帧。
-10. 按节流频率发送 UDS：`VisionTarget` 每 20 ms 一次（≤50 Hz），`VisionStatus` 每 100 ms 一次（10 Hz）。
+8. `gimbal.send(command)` 发 AB 29B 控制帧。
+9. 按节流频率发送 UDS：`VisionTarget` 每 20 ms 一次（≤50 Hz），`VisionStatus` 每 100 ms 一次（10 Hz）。
 
 ### 2.1 跟踪状态机与 EKF
 
@@ -154,7 +153,7 @@ EKF 状态为 11 维（世界系）：`[x, vx, y, vy, z, vz, a, w, r, l, h]`，�
 - 丢失超过 1 s：视觉自己进入正弦扫掠（`control=true`）：
   - `yaw = 0.5 * sin(t * 0.6) * π`（约 ±90°）；
   - `pitch = 15° * sin(t * 5.0) + 7.5°`。
-- 扫掠**不受** `DecisionCommand.mode` 控制，当前也不会因为决策发不同模式而改变搜索策略；只有 Release 门控会把它压掉。
+- 扫掠**不受** `DecisionCommand.mode` 控制，当前也不会因为决策发不同模式而改变搜索策略。
 - 丢失时永远不开火。
 
 ### 2.5 云台输出
@@ -304,7 +303,7 @@ struct DecisionCommand {
 - 视觉 `ipc.command()` 只在连接有效且最近 500 ms 内收到过合法 `DecisionCommand` 时返回该值，否则返回全 0。
 - `allow_fire = (fire_enable != 0) && (mode != Retreat)`；`mode==RETREAT` 时视觉强制禁火。
 - 当前视觉对 `mode` 的其他取值**不做行为切换**（不改变瞄准、不会切换搜索策略）；丢失后仍按自己的正弦扫掠。`mode` 主要用于后续扩展和表达意图。
-- `fire_enable` 是“允许”，最终是否开火还要过视觉 `Shooter` 与 `auto_fire`/Release 门控。`target_id` 当前不生效。
+- `fire_enable` 是“允许”，最终是否开火还要过视觉 `Shooter` 与 `auto_fire` 门控。`target_id` 当前不生效。
 
 #### `DecisionTargetSelection`（18 B）
 
@@ -594,8 +593,7 @@ bearing_chassis = a + gimbal_yaw - yaw_chassis + yaw_offset_zero
 3. `DecisionCommand.mode != Retreat(3)`；
 4. 视觉 `auto_fire: true`；
 5. 视觉未处于 `lost`，且 `Shooter` 判定瞄准有效、云台实际到位、角度稳定；
-6. Release 构建下还需 `game_progress == 4`（当前已知阻塞项，见 §7）；
-7. 云台串口反馈有效（过期会强制 mode=0）。
+6. 云台串口反馈有效（过期会强制 mode=0）。
 
 决策侧建议：
 
@@ -663,12 +661,12 @@ vision.send_invincible({});      // 清空，没有无敌敌人
 ### 6.1 启动视觉与决策
 
 ```bash
-# 默认 Debug 构建（不触发 NDEBUG Release 门控）
+# 默认 Debug 构建
 cmake --preset default
 cmake --build --preset default --target sentry
 ./build/sentry configs/sentry.yaml
 
-# Release 构建会编译 NDEBUG 分支，注意 §7 的 game_progress 门控
+# Release 构建
 cmake --preset release
 cmake --build --preset release --target sentry
 ./build-release/sentry configs/sentry.yaml
@@ -693,7 +691,7 @@ ls -l /tmp/rm_sentry/vision.sock
 2. 观察决策收到 `VisionStatus`（`camera_ok`、`gimbal_ok`、`frame_count`）和 `VisionTarget`（`valid`、`state`、`target_id`、坐标）。
 3. 静态目标核对 `frame`、`world_*`、`gimbal_*`、`gimbal_yaw`；标定 `yaw_offset_zero` 与视觉 `yaw_offset/pitch_offset`。
 4. 发送 `TargetSelection` / `Invincible`，观察目标过滤是否生效（注意 5/7 默认不可见）。
-5. 将 `auto_fire: true`，在 Debug 构建或已移除 Release 门控的前提下，把 `fire_enable=1`、`mode!=Retreat`，观察视觉是否进入开火条件（可配合视觉日志/调试入口）。
+5. 将 `auto_fire: true`，把 `fire_enable=1`、`mode!=Retreat`，观察视觉是否进入开火条件（可配合视觉日志/调试入口）。
 6. 杀决策进程/断 socket：确认视觉 500 ms 内 `fire_enable` 视为 false 并停火；决策侧同步停车；重启后能重连。
 7. 重启视觉进程：确认决策收到断线并重连，重连后重新下发白名单/无敌名单/命令。
 8. 验证不同用户启动时的 `SO_PEERCRED` 行为（当前要求同 UID）。
@@ -704,10 +702,9 @@ ls -l /tmp/rm_sentry/vision.sock
 
 以下均来自当前代码，建议在正式接入决策前逐项确认/修复：
 
-1. **Release 构建 `game_progress == 4` 总门控（高优先级）**
-   - `src/sentry.cpp` 中 `#ifdef NDEBUG` 下：`if (game_progress.load() != 4) { command.control=false; command.shoot=false; }`。
-   - `game_progress` 仅从云台串口的裁判帧回调 `0x0001` 更新；但新架构视觉串口（USB CDC）只跑 AB 协议，不传裁判帧，所以实机 `game_progress` 恒为 0，Release 下视觉不控制、不开火。
-   - 当前可用方案：联调先用 Debug 构建，或由视觉/接口负责人移除该门控改为完全由决策 `fire_enable`/`mode` 控制；不要在决策侧依赖 `VisionStatus.game_progress`。
+1. **Release `game_progress == 4` 总门控（已移除）**
+   - 原 `src/sentry.cpp` 中 `#ifdef NDEBUG` 下会因 `game_progress != 4` 强制 `command.control=false; command.shoot=false`；该门控已删除。
+   - 现在释放/瞄准/开火只受决策 `DecisionCommand` 可选门控（`fire_enable`/`mode`）以及视觉 `Shooter`、`auto_fire`、云台反馈和电控约束；比赛阶段由决策从导航串口读取裁判帧后通过 `fire_enable`/`mode` 表达，不要依赖 `VisionStatus.game_progress`。
 2. **`auto_fire` 默认 false**：`configs/sentry.yaml` 当前是 `auto_fire: false`，比赛/联调开火必须改为 `true`，否则 `fire_enable=1` 不会产生 mode=2。
 3. **默认硬过滤 5 号步兵和前哨站**：`filter_armors()` 中无条件删除 `ArmorName::five` 与 `ArmorName::outpost`；白名单/无敌名单无法重新启用它们。需要打前哨站必须改视觉代码。
 4. **`sentry` 路径的装甲板优先级未初始化**：`Armor::priority` 只在旧 `Decider::set_priority()` 中赋值，`sentry` 未调用；tracker 中的优先级排序无法作为可靠选板依据。多个同类/异类目标同时出现时，目标选择可能不符合预期。建议决策用 `TargetSelection` 限制兵种，或修复视觉侧优先级赋值。

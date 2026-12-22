@@ -206,13 +206,6 @@ int main(int argc, char * argv[])
       command.shoot = false;
     }
 
-#ifdef NDEBUG
-    if (game_progress.load() != 4) {
-      command.control = false;
-      command.shoot = false;
-    }
-#endif
-
     gimbal.send(command);
 
     const auto now = std::chrono::steady_clock::now();

@@ -33,7 +33,7 @@
 4. **当前完全没有协议的数据（需新增协议或继续走导航串口/本地逻辑）**
    - 多目标/原始敌方装甲板列表、装甲板大小类型、置信度、检测框、机器人个体 ID。
    - 决策自身位姿/速度/里程计 → 视觉（用于边跑边打补偿）。
-   - 决策 → 视觉的比赛阶段/血量/裁判状态（释放旧 `game_progress` 门控需要）。
+   - 决策 → 视觉的比赛阶段/血量/裁判状态（视觉不处理裁判帧；开火由 `fire_enable`/`mode` 可选门控控制，不再需要旧 `game_progress` 门控）。
    - 视觉 → 决策的原始裁判帧（新架构改走导航串口直读，UDS 中已废弃）。
    - 决策直接控制云台/瞄准角/搜索方向/接管控云台/停止瞄准。
    - 发弹反馈、子弹计数、实际发射状态。
@@ -150,14 +150,14 @@ fork 在 UDS 迁移前追加的 ROS2/串口遗留（当前已不在生产链路�
 
 | 数据项 | 源 → 目的 | 当前协议/状态 | 说明 |
 |---|---|---|---|
-| 开火许可 | 决策 → `sentry` | **现有 UDS `DecisionCommand.fire_enable`** | 1=允许；视觉还需满足 `Shooter` 条件、`auto_fire: true`、非 `Retreat`、Release 门控等；断线/500 ms 超时自动为 0 |
+| 开火许可 | 决策 → `sentry` | **现有 UDS `DecisionCommand.fire_enable`** | 1=允许；视觉还需满足 `Shooter` 条件、`auto_fire: true`、非 `Retreat` 等；断线/500 ms 超时自动为 0 |
 | 行为模式 | 决策 → `sentry` | **现有字段，语义未完整实现** | `DecisionCommand.mode` 枚举 `Idle/Patrol/Pursue/Retreat/Recover/Buff`；当前只有 `Retreat` 强制禁火，其它模式不改变瞄准、搜索、过滤；没有 ACK/模式切换确认 |
 | 目标白名单 | 决策 → `sentry` | **现有 UDS `DecisionTargetSelection`** | `enabled` + `count` + `ids[16]`；按兵种 ID 过滤；旧 ROS `autoaim_target` 语义为空数组=不限制，新协议用 `enabled` 明确区分 |
 | 无敌敌人名单 | 决策 → `sentry` | **现有 UDS `DecisionInvincible`** | `count` + `ids[16]`；按兵种 ID 剔除；视觉不自行判断无敌；旧 ROS `enemy_status` 替换项 |
 | 决策心跳 | 决策 → `sentry` | **现有可选协议 `DecisionHeartbeat`** | 空载荷，仅刷新 `last_rx_`；必须另外发 `DecisionCommand` 才能保留开火许可 |
 | 指定单个目标（`DecisionCommand.target_id`） | 决策 → `sentry` | **字段存在但未生效（暂无有效协议）** | `sentry.cpp` 没有读取 `dec.target_id`；且 ID 只是兵种，无法指定某台具体机器人 |
 | 决策自身位姿/速度/里程计（用于边跑边打） | 决策 → `sentry` | **仅有未接入的 `DecisionPose` 结构（暂无生效协议）** | 结构体定义了 `x/y/yaw/vx/vy/wz/localization_state`，`UdsServer` 存到 `pose_`，但 `sentry.cpp` 不调用 `ipc.pose()`，视觉不做坐标变换/运动补偿；上游文档也明确“边跑边打”尚未实现 |
-| 比赛阶段/血量/裁判状态（供视觉门控/行为） | 决策 → `sentry` | **暂无协议** | 旧架构是视觉内部 `SentryDecider` 直接从云台裁判回调读取 `0x0001/0x0003/0x0201/0x0203`；拆出决策后视觉没有 UDS 字段接收这些状态。当前只能通过 `fire_enable/mode` 间接表达“是否允许开火”，Release 的旧 `game_progress` 门控仍悬空（见 §5） |
+| 比赛阶段/血量/裁判状态（供视觉门控/行为） | 决策 → `sentry` | **暂无协议（不再需要旧门控）** | 旧架构是视觉内部 `SentryDecider` 直接从云台裁判回调读取 `0x0001/0x0003/0x0201/0x0203`；拆出决策后视觉没有 UDS 字段接收这些状态。原 Release `game_progress` 门控已删除，当前通过 `fire_enable/mode` 可选门控表达是否允许开火 |
 | 搜索方向/搜索扇区/巡逻策略 | 决策 → `sentry` | **暂无协议** | 视觉丢失后仍固定执行自己的正弦扫掠（yaw ±约 90°、pitch ±15°），不受 `mode` 控制；没有目标方位提示/UDS 搜索指令 |
 | 停止瞄准/接管或释放云台控制权 | 决策 → `sentry` | **暂无协议** | UDS 没有 `enable/disable tracking`、`stop control` 字段；`fire_enable=0` 只禁止开火，不停止云台跟踪/瞄准 |
 | 云台/发射机构直接控制（yaw/pitch、开火位、模式切换） | 决策 → 视觉 → 云台 | **暂无协议** | 决策不直接连视觉云台串口；AB 协议只由视觉 `Gimbal` 使用；UDS 无云台角/开火原始指令（`fire_enable` 是许可不是直接开火位） |
@@ -283,7 +283,7 @@ ros2.publish(target_info);
 |---|---|---|---|
 | `nav_referee_data` | `io/ros2/ros2.{hpp,cpp}`、`io/gimbal/gimbal.{hpp,cpp}`；本地提交 `d71df1f` 添加 | ROS2 `std_msgs/msg/UInt8MultiArray`；视觉发布节点 `nav_referee_pub_node`，话题 `nav_referee_data`；载荷前 2 字节为小端 `cmd_id`，后续为原始裁判数据字节 | `ROS2::publish_nav_referee_data()` 接口存在于源码；在仓库历史/当前主程序未找到实际调用点；后续 UDS 保留 `VisionReferee(2)` + `UdsServer::send_referee()`，但新硬件视觉串口不传裁判帧，**已废弃**；新架构由云台板导航串口直读 |
 | `cmd_vel` 订阅 | `io/ros2/cmd_vel_subscriber.{hpp,cpp}`；本地提交 `1822392` 添加 | ROS2 `geometry_msgs/msg/Twist`；话题硬编码 `/red_standard_robot1/cmd_vel`；回调把 `linear/angular` 写入 `NavData` 队列；`ROS2::get_last_cmd_vel_data()` 取出最新值 | 仅归档 `src/archive/sentry_test_new.cpp` 调用并用 `io::NavSerial` 发送 55 B `NavData` 帧；上游主 sentry 未使用；UDS 迁移后 `sentry` 不再持有导航串口，**新架构无对应 UDS 协议**（决策直接向云台板导航串口发 9 B 速度帧） |
-| `SentryDecider`（视觉内决策） | `tasks/sentry_decision/sentry_decision.{hpp,cpp}`；本地提交 `2d743da` 拆分 | 视觉进程内状态机：从 `Gimbal` 裁判回调解析 `0x0201`（机器人状态）、`0x0203`（位置）、`0x0003`（血量）、`0x0001`（比赛阶段）；线程生成 `NavData.linear_x/linear_y` 等速度；通过 `io::NavSerial` 55 B 发导航 MCU | 不是进程间协议；UDS 迁移后未编译（根 CMake 不再 `add_subdirectory(tasks/sentry_decision)`）；header 仍 include `io/ros2/ros2.hpp`；其 `game_progress`/低血量返航逻辑由外部决策接管，但残留门控仍在 `sentry.cpp`（见 §5） |
+| `SentryDecider`（视觉内决策） | `tasks/sentry_decision/sentry_decision.{hpp,cpp}`；本地提交 `2d743da` 拆分 | 视觉进程内状态机：从 `Gimbal` 裁判回调解析 `0x0201`（机器人状态）、`0x0203`（位置）、`0x0003`（血量）、`0x0001`（比赛阶段）；线程生成 `NavData.linear_x/linear_y` 等速度；通过 `io::NavSerial` 55 B 发导航 MCU | 不是进程间协议；UDS 迁移后未编译（根 CMake 不再 `add_subdirectory(tasks/sentry_decision)`）；header 仍 include `io/ros2/ros2.hpp`；其 `game_progress`/低血量返航逻辑由外部决策接管，原残留 `game_progress == 4` 门控已从 `sentry.cpp` 删除 |
 | 本地 `sp_msgs` 定义 | `sp_msgs/msg/EnemyStatusMsg.msg`、`AutoaimTargetMsg.msg`；本地提交 `4a160e0` | ROS2 消息包，定义 `timestamp` + `int8[]` | 根 CMake 不再查找/构建；保留作历史参考；当前 UDS 使用 `io/uds/messages.hpp` |
 
 ### 4.4 当前构建/代码中的 ROS2 遗留状态
@@ -316,11 +316,11 @@ ros2.publish(target_info);
 
 ### 5.2 未完成/残留/不一致的迁移项
 
-1. **`VisionReferee` / 裁判帧 / `game_progress` / Release 门控（高优先级）**
+1. **`VisionReferee` / 裁判帧 / `game_progress` 残留（待清理）**
    - `io/uds/messages.hpp` 仍有 `VisionReferee=2`；`UdsServer` 仍有 `send_referee()`；`src/sentry.cpp` 仍给 `Gimbal` 注册 `nav_referee_callback` 并调用 `ipc.send_referee()`，同时从 `0x0001` 更新 `game_progress`。
    - 新架构视觉串口（USB CDC）只跑 AB 协议，不含裁判帧，因此该回调不会触发；`VisionStatus.game_progress` 通常恒 0。
-   - `src/sentry.cpp` 仍有 `#ifdef NDEBUG if (game_progress.load() != 4) { command.control=false; command.shoot=false; } #endif`。Release 构建下视觉会因此既不控制云台也不开火。
-   - 迁移尚未把比赛阶段门控切换到“决策本地解析裁判帧 + 通过 `fire_enable/mode` 控制”，也没清理旧的裁判转发/门控代码；决策也无法通过 UDS 把阶段告诉视觉（无协议）。
+   - Release 构建的 `game_progress == 4` 总门控已从 `src/sentry.cpp` 删除；当前控制/开火仅由决策 `DecisionCommand` 可选门控（`fire_enable`/`mode`）和视觉 `Shooter`/`auto_fire`/云台反馈/电控约束决定。
+   - 仍需在后续协议重构中清理上述 `VisionReferee`/`game_progress` 残留；视觉不再需要比赛阶段信息协议。
 2. **`DecisionPose` 只有结构体定义和存储，无消费端**
    - `io/uds/messages.hpp` 定义 `DecisionPose`、`UdsServer::dispatch()` 保存 `pose_`、`UdsServer::pose()` 可读取，但 `src/sentry.cpp` 完全没有调用 `ipc.pose()`。
    - 视觉 `Solver`/`Aimer` 没有使用决策位姿/速度做坐标变换或运动补偿；当前“边跑边打”仍不具备。
@@ -372,7 +372,7 @@ ros2.publish(target_info);
 | 决策要看到多个敌方目标/全部装甲板 | 无协议 + 视觉 `Tracker` 是单目标、`sentry` 只发 `targets.front()` | 视觉扩展多目标/装甲板列表 + 新 UDS 消息（或明确只维护单目标） |
 | 决策要指定具体某一台机器人 | `target_id` 未使用且只是兵种 ID | 设计实例 ID 或扩展 `TargetSelection` 语义 |
 | 决策要把自身位姿/速度给视觉做边跑边打补偿 | `DecisionPose` 仅结构体占位，视觉 `Sentry` 未消费 | 视觉侧实现 `pose()` 接入 + 坐标变换协议约定；或决策侧自行补偿 |
-| 决策要告诉视觉比赛阶段/血量/模式门控 | 无 UDS 字段；旧视觉内 `SentryDecider` 已移除；旧 `game_progress==4` Release 门控仍在 | 清理旧门控，改由决策 `fire_enable/mode` 控制；或新增 stage 消息 |
+| 决策要告诉视觉比赛阶段/血量/模式门控 | 无 UDS 字段；旧视觉内 `SentryDecider` 已移除；旧 `game_progress==4` Release 门控已删除 | 由决策 `fire_enable/mode` 可选门控控制；视觉不再处理比赛阶段消息 |
 | 决策要停止视觉云台跟踪/改变搜索方向 | 无协议；`mode` 未实现 | 新 UDS 消息/扩展 `DecisionCommand` 语义并在 `sentry.cpp` 实现 |
 | 决策要直接控制云台瞄准或读取瞄准解/发弹反馈 | 无协议；云台 AB 只由视觉拥有 | 新协议或明确“视觉独占云台 + Shooter 联锁”的边界 |
 | 决策/导航要视觉转发底盘速度/裁判帧 | 旧 ROS/NavSerial 路径已在生产删除；新架构直连导航串口 | 不再放回视觉；保持决策/导航直读直发 |
