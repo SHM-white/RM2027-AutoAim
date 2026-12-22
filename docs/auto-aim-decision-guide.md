@@ -1,10 +1,15 @@
 # 自瞄模块说明与决策接入指南
 
+> **先看目标架构与目标协议**：[决策—自瞄：目标架构与协议现状](auto-aim-decision-data-protocol.md)
+> 顶部集中给出已确认的目标架构、目标消息定义、超时规则和当前代码差距。
+> 本文按**当前仓库代码**说明自瞄内部流程与现有 UDS 字段；尚未按目标协议实施的项
+> （如删除 `VisionReferee`/`game_progress`、简化 `DecisionCommand`/`TargetSelection`、
+> 独立 1500 ms 过期计时）以目标协议文档 §2 的差距表为准。
+>
 > 面向：开发机器人决策（行为状态机、追击、开火许可、目标过滤）的同学。
 > 依据：当前仓库代码（`src/sentry.cpp`、`io/uds/*`、`io/gimbal/*`、`tasks/auto_aim/*`、`configs/sentry.yaml`）。
 > 协议细节可同时参考 [视觉—决策 UDS 通信接口说明](vision-nav-decision-interface.md) 和
-> [AB 协议与自瞄数据来源](protocols/gimbal-ab.md)；双向数据清单、ROS2 遗留与 UDS 迁移审计见
-> [决策—自瞄数据交互与协议现状](auto-aim-decision-data-protocol.md)。
+> [AB 协议与自瞄数据来源](protocols/gimbal-ab.md)。
 
 ## 0. 先看结论
 
