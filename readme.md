@@ -2,7 +2,9 @@
 
 当前默认构建哨兵及 MPC 版本。云台通信使用 `io/gimbal/` 的 AB 串口协议，
 视觉与决策使用 `io/uds/` 的 Unix Domain Socket（默认 `/tmp/rm_sentry/vision.sock`），
-接口见 [视觉—决策 UDS 接口说明](docs/vision-nav-decision-interface.md)。
+接口见 [视觉—决策 UDS 接口说明](docs/vision-nav-decision-interface.md)，
+自瞄模块说明与决策接入见 [自瞄模块说明与决策接入指南](docs/auto-aim-decision-guide.md)，
+数据交互/ROS2 遗留与 UDS 迁移现状见 [决策—自瞄数据交互与协议现状](docs/auto-aim-decision-data-protocol.md)。
 上游算法介绍保存在 [docs/upstream-guide.md](docs/upstream-guide.md)。
 
 ## 目录

@@ -317,7 +317,7 @@ void YOLOV5TRT::pack_input(const cv::Mat & bgr_canvas)
   if (input_type_ == nvinfer1::DataType::kFLOAT)
     pack(static_cast<float *>(input_host_));
   else
-    pack(static_cast<cv::float16_t *>(input_host_));
+    pack(static_cast<cv::hfloat *>(input_host_));
 }
 
 std::vector<InferenceGraph> YOLOV5TRT::inference_graphs()
@@ -453,7 +453,7 @@ std::list<Armor> YOLOV5TRT::parse(
   if (output.depth() == CV_16F) {
     float row[22];
     for (int r = 0; r < output.rows; ++r) {
-      const auto * half = output.ptr<cv::float16_t>(r);
+      const auto * half = output.ptr<cv::hfloat>(r);
       if (static_cast<float>(half[8]) < logit_thresh) continue;
       for (int c = 0; c < 22; ++c) row[c] = static_cast<float>(half[c]);
       decode(row);
