@@ -1,0 +1,45 @@
+# Config and UART protocol validator
+
+`tools/validate_configs_and_protocol.py` uses only the Python standard library.
+It reads the project's YAML subset, compares calibration values, and checks
+packed UART frames and CRC16 offline. It leaves input files unchanged.
+
+## Usage
+
+Run from the repository root. Brackets mark optional arguments.
+
+```text
+python3 tools/validate_configs_and_protocol.py configs PATH [PATH ...] [--strict] [--check-assets] [--json]
+python3 tools/validate_configs_and_protocol.py diff BASE_YAML TARGET_YAML [--json]
+python3 tools/validate_configs_and_protocol.py protocol [--header FILE] [--crc-source FILE] [--json]
+python3 tools/validate_configs_and_protocol.py --self-test
+```
+
+- `configs` checks files or the immediate `*.yaml` files in each directory.
+  It checks duplicate keys, selected numeric ranges, vector lengths and
+  calibration matrices. `--check-assets` warns about missing model paths.
+- `diff` lists added, removed and changed fields and reports rotation
+  differences in degrees for `R_gimbal2imubody` and `R_camera2gimbal`.
+  Differences alone return exit code 0. Read or parse errors return 1.
+- `protocol` compares packed sizes for `NavData`, `GimbalToVision` and
+  `VisionToGimbal` with assertions in `io/vision_protocol.hpp` (`--header`).
+  It uses the CRC16 constants in `tools/crc.cpp` (`--crc-source`) to check
+  frame round-trips and rejection of a flipped payload bit.
+- `--self-test` runs the built-in offline checks on its own.
+
+Use `-h` or `--help` for usage. Each subcommand prints text by default.
+Add `--json` to print JSON to standard output.
+
+## Results
+
+`PASS` means no warnings or failures. `WARN` is advisory by default.
+`FAIL` returns exit code 1. Repeated keys such as `R_gimbal2imubody` or
+`min_confidence` in the same mapping produce a warning, and the last value
+wins. With `configs --strict`, duplicates become failures and any remaining
+warning also causes exit code 1.
+
+## Unit tests
+
+```sh
+python3 -m unittest tools/test_validate_configs_and_protocol.py
+```
