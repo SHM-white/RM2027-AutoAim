@@ -59,6 +59,9 @@ public:
 
   Eigen::VectorXd ekf_x() const;
   const tools::ExtendedKalmanFilter & ekf() const;
+  double motion_speed_ema() const;
+  double effective_v1_xy() const;
+  Eigen::Vector2d accel_xy_ema() const;
   std::vector<Eigen::Vector4d> armor_xyza_list() const;
 
   bool diverged() const;
@@ -79,6 +82,7 @@ private:
   tools::ExtendedKalmanFilter ekf_;
   EkfParams ekf_params_;
   double motion_speed_ema_ = 0.0;
+  double last_v1_xy_ = 0.0;
   Eigen::Vector2d prev_vel_xy_ = Eigen::Vector2d::Zero();
   Eigen::Vector2d accel_xy_ema_ = Eigen::Vector2d::Zero();
   std::chrono::steady_clock::time_point last_accel_t_{};

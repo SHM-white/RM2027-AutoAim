@@ -1321,6 +1321,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
       data["fps"] = inst_fps;
       data["detect_ms"] = detection_ms;
       data["tracker_ms"] = tracker_ms;
+      data["tracker_state"] = tracker_state;
       data["read_age_ms"] = read_age;
       data["image_age_ms"] = image_age;
       data["bullet_speed"] = speed;
@@ -1357,6 +1358,11 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
         }
       }
       if (target) {
+        data["target_speed_ema"] = target->motion_speed_ema();
+        data["target_v1_xy"] = target->effective_v1_xy();
+        const Eigen::Vector2d accel_ema = target->accel_xy_ema();
+        data["target_ax_ema"] = accel_ema.x();
+        data["target_ay_ema"] = accel_ema.y();
         const auto state = target->ekf_x();
         if (state.size() >= 11) {
           data["target_x"] = state[0];

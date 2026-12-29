@@ -129,6 +129,7 @@ void Target::predict(double dt, bool apply_accel_lead)
       v1_xy = ekf_params_.v1 + blend * (ekf_params_.v1_moving_max - ekf_params_.v1);
     }
   }
+  last_v1_xy_ = v1_xy;
 
   // 预测过程噪声偏差的方差
   // clang-format off
@@ -289,6 +290,12 @@ void Target::update_ypda(const Armor & armor, int id)
 Eigen::VectorXd Target::ekf_x() const { return ekf_.x; }
 
 const tools::ExtendedKalmanFilter & Target::ekf() const { return ekf_; }
+
+double Target::motion_speed_ema() const { return motion_speed_ema_; }
+
+double Target::effective_v1_xy() const { return last_v1_xy_; }
+
+Eigen::Vector2d Target::accel_xy_ema() const { return accel_xy_ema_; }
 
 std::vector<Eigen::Vector4d> Target::armor_xyza_list() const
 {

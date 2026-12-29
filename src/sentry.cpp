@@ -23,6 +23,7 @@
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/yolo.hpp"
 #include "tools/exiter.hpp"
+#include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/plotter.hpp"
 #include "tools/yaml.hpp"
@@ -146,6 +147,14 @@ int main(int argc, char * argv[])
   const auto enemy_color = enemy_color_from(yaml);
   const bool use_mpc_planner = yaml["use_mpc_planner"]
     ? yaml["use_mpc_planner"].as<bool>() : (yaml["Q_yaw"] && yaml["max_yaw_acc"]);
+  const auto config_value = [&](const char * key) { return yaml[key].as<double>(-1.0); };
+  tools::logger()->info(
+    "[Sentry] config_path={} enemy_color={} use_mpc_planner={} ekf_v1={} ekf_v1_moving_max={} "
+    "ekf_v1_z={} ekf_accel_lead_gain={} default_bullet_speed={} score_threshold={}",
+    config_path, enemy_color == auto_aim::Color::red ? "red" : "blue", use_mpc_planner,
+    config_value("ekf_v1"), config_value("ekf_v1_moving_max"), config_value("ekf_v1_z"),
+    config_value("ekf_accel_lead_gain"), config_value("default_bullet_speed"),
+    config_value("score_threshold"));
 
   std::atomic<uint8_t> game_progress{0};
 
