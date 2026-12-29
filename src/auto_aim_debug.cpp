@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -42,6 +43,7 @@ const std::string keys =
   "{enable-control | true                | 开启云台跟随，默认开启 }"
   "{detect-timing  | true                | 显示 detect 分段耗时及最近 60 帧统计 }"
   "{export-csv     |                     | 退出时将 detect 耗时窗口导出为 CSV 的路径}"
+  "{max-frames     |                     | 处理 N 帧后退出（正整数，默认不限） }"
   "{target-fps     | 100.0               | detect 耗时面板的目标帧率（正数） }"
   "{headless       | false               | 无头模式：不创建任何窗口，终端约每秒刷新一次帧率 }"
   "{allow-unlit    | false               | 允许灯条未亮（extinguish）的装甲板参与跟踪、预测与瞄准 }"
@@ -452,7 +454,7 @@ void export_timing_csv(DetectionTimingPanel & panel, const std::string & path)
 
 int run(const std::string & config_path, bool enable_control, bool detect_timing, bool headless,
         bool allow_unlit, bool record, double record_fps, double target_fps,
-        const std::string & export_csv_path)
+        const std::string & export_csv_path, int max_frames)
 {
   const auto yaml = YAML::LoadFile(config_path);
   const double default_speed = yaml["default_bullet_speed"].as<double>();
@@ -510,6 +512,10 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   auto previous_frame = Clock::now();
 
   while (!exiter.exit()) {
+    if (max_frames > 0 && frame_count >= max_frames) {
+      exit_reason = "--max-frames";
+      break;
+    }
     camera.read(image, image_time);
     const auto frame_read = Clock::now();
     if (image.empty()) continue;
@@ -743,21 +749,34 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
 
 int main(int argc, char * argv[])
 {
-  // OpenCV expects --key=value. Also accept --export-csv PATH.
+  // OpenCV expects --key=value. Also accept a separate value for these options.
+  int max_frames = 0;
   std::vector<std::string> options(argv, argv + argc);
   std::vector<const char *> args{argv[0]};
   for (int i = 1; i < argc; ++i) {
-    if (options[i] == "--export-csv") {
+    auto & option = options[i];
+    if (option == "--max-frames" || option == "--export-csv") {
       if (i + 1 == argc || options[i + 1].rfind("--", 0) == 0) {
-        tools::logger()->error("--export-csv 需要指定 CSV 路径");
+        tools::logger()->error("{}", option == "--max-frames" ? "--max-frames 需要指定正整数 N"
+                                                             : "--export-csv 需要指定 CSV 路径");
         return 1;
       }
-      options[i] += "=" + options[i + 1];
-      args.push_back(options[i].c_str());
-      ++i;
-    } else {
-      args.push_back(options[i].c_str());
+      option += "=" + options[++i];
     }
+    if (option.rfind("--max-frames=", 0) == 0) {
+      const auto value = option.substr(option.find('=') + 1);
+      const auto end = value.data() + value.size();
+      const auto result = std::from_chars(value.data(), end, max_frames);
+      if (result.ec != std::errc{} || result.ptr != end || max_frames <= 0) {
+        tools::logger()->error("--max-frames N 必须为正整数，当前为 '{}'", value);
+        return 1;
+      }
+    } else if (option.rfind("--export-csv=", 0) == 0 &&
+               option.find_first_not_of(" \t", option.find('=') + 1) == std::string::npos) {
+      tools::logger()->error("--export-csv 需要指定 CSV 路径");
+      return 1;
+    }
+    args.push_back(option.c_str());
   }
   cv::CommandLineParser cli(static_cast<int>(args.size()), args.data(), keys);
   if (cli.has("help")) {
@@ -787,7 +806,7 @@ int main(int argc, char * argv[])
   }
   try {
     return run(config_path, enable_control, detect_timing, headless, allow_unlit, record,
-               record_fps, target_fps, export_csv_path);
+               record_fps, target_fps, export_csv_path, max_frames);
   } catch (const std::exception & e) {
     tools::logger()->error("普通自瞄可视化退出：{}", e.what());
     return 1;
