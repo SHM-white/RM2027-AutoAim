@@ -7,6 +7,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <ctime>
+#include <filesystem>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -14,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -463,7 +466,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     : (enable_control ? "已启用云台跟随" : "仅接收串口反馈，不发送任何控制/开火帧"));
   tools::logger()->info("弹速反馈不可用时读取配置默认值 {} m/s", default_speed);
   if (detect_timing && !headless)
-    tools::logger()->info("detect 分段计时已开启：T 显示/隐藏计时窗口，R 清除最近 60 帧统计");
+    tools::logger()->info("detect 分段计时已开启：T 显示/隐藏计时窗口，R 清除最近 60 帧统计，E 导出 CSV");
 
   const std::string window = enable_control
     ? "Auto aim (direct) - FOLLOW" : "Auto aim (direct) - RX ONLY";
@@ -671,6 +674,18 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     const int key = cv::waitKey(1);
     if (key == 't' || key == 'T') timing_panel.toggle();
     if (key == 'r' || key == 'R') timing_panel.reset();
+    if (key == 'e' || key == 'E') {
+      const auto path = fmt::format("logs/detect_timing_{}.csv", std::time(nullptr));
+      std::error_code ec;
+      std::filesystem::create_directories("logs", ec);
+      if (ec) {
+        tools::logger()->warn("无法创建 logs 目录：{}", ec.message());
+      } else if (timing_panel.export_csv(path)) {
+        tools::logger()->info("detect 计时已导出至 {}", path);
+      } else {
+        tools::logger()->warn("detect 计时数据为空或写入失败：{}", path);
+      }
+    }
     if (key == 'q' || key == 'Q' || key == 27) {
       exit_reason = key == 27 ? "Esc key" : "q / Q key";
       break;

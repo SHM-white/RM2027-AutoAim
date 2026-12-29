@@ -153,7 +153,8 @@ private:
     const auto & current = history_.back();
     cv::Mat image(760, 1120, CV_8UC3, cv::Scalar(25, 26, 33));
     const cv::Scalar accent(70, 220, 250), muted(145, 150, 165);
-    text(image, "DETECT TIMING (ms) | T show/hide | R reset statistics", 18, 29, accent, 0.65);
+    text(image, "DETECT TIMING (ms) | T show/hide | R reset statistics | E export CSV",
+         18, 29, accent, 0.65);
     text(image, current.model + " | " + current.backend, 18, 56, {225, 228, 235}, 0.55);
     text(image, fmt::format("Frame {} | raw {} -> score {} -> NMS {} -> armors {} | rolling {} frames",
       current.frame, current.raw_candidates, current.score_candidates, current.nms_candidates,
