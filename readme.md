@@ -82,15 +82,30 @@ ctest --test-dir build/contracts --output-on-failure
 
 ## 检测耗时与离线诊断
 
-`auto_aim_debug` 与 `auto_aim_debug_mpc` 默认显示检测耗时面板（`DetectionTimingPanel`），按毫秒列出
-各检测阶段的耗时及最近 60 帧的统计值。`--detect-timing=false` 可在启动时隐藏面板，
-`auto_aim_debug` 与 `auto_aim_debug_mpc` 均支持通过 `--target-fps` 设置面板的目标帧率（有限正数，默认 `100.0`）。
+### 自瞄调试
 
-| 按键 | 功能 |
+`auto_aim_debug` 与 `auto_aim_debug_mpc` 默认显示检测耗时面板（`DetectionTimingPanel`），按毫秒列出
+各检测阶段的耗时及最近 60 帧的统计值。两个程序均支持以下参数。
+
+| 启动参数 | 功能 |
+|---|---|
+| `--detect-timing=false` | 启动时隐藏耗时面板 |
+| `--target-fps <FPS>` | 设置面板的目标帧率，须为有限正数，默认 `100.0` |
+| `--export-csv <PATH>` | 正常退出时自动将耗时统计导出到指定的 CSV 文件，无界面（headless）运行时也可使用，无需按 `E` |
+
+| 窗口按键 | 功能 |
 |---|---|
 | `T` | 显示或隐藏耗时面板 |
 | `R` | 重置耗时统计 |
-| `E` | 导出 CSV 到 `logs/detect_timing_<unix_epoch_s>.csv`，文件名使用秒级 Unix 时间戳 |
+| `E` | 立即导出耗时统计到 `logs/detect_timing_<unix_epoch_s>.csv`，文件名使用秒级 Unix 时间戳 |
+
+### 能量机关调试
+
+`auto_buff_debug_mpc <config-path>` 接受一个 YAML 配置文件路径作为位置参数。
+使用 `--help`（别名 `-h`、`--usage`、`-?`）或省略配置路径可查看帮助。在窗口中按 `q` 退出。
+该程序没有检测耗时面板，不支持上述耗时参数及 `T`、`R`、`E` 快捷键。
+
+### 离线诊断工具
 
 `tools/` 提供配置与串口协议校验、相机标定检查、视场与分辨率估算、运动学敏感性分析、
 EKF 调参和延迟预算等离线工具。快速运行示例及参数说明见 [离线诊断工具](tools/README.md)。
