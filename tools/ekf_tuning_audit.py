@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import sys
+from pathlib import Path
 
 
 def _positive(value, name):
@@ -70,21 +71,97 @@ def compare_ekf_profiles(base_params, target_params):
     }
 
 
+def _audit_config(config):
+    """Count findings in nested YAML mappings, including aliased sections only once."""
+    pending = [config]
+    seen = set()
+    checked = warnings = errors = 0
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, (dict, list)) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, list):
+            pending.extend(node)
+            continue
+        pending.extend(node.values())
+        for key, value in node.items():
+            name = str(key).lower()
+            diagonal = name in ("q_diag", "r_diag") or (
+                name in ("q", "r") and isinstance(value, list)
+            )
+            if not diagonal and name not in ("q_pos", "r_meas"):
+                continue
+            checked += 1
+            try:
+                if diagonal:
+                    if not isinstance(value, list):
+                        raise ValueError(f"{key} must be a list")
+                    warnings += len(analyze_covariance_diag(value, key)["warnings"])
+                else:
+                    _positive(value, key)
+            except (TypeError, ValueError, OverflowError):
+                errors += 1
+    status = "ERROR" if errors else "WARN" if warnings else "OK" if checked else "SKIP"
+    return status, warnings, errors
+
+
+def _markdown_summary(paths):
+    try:
+        import yaml
+    except ImportError as exc:
+        raise ValueError("--markdown requires PyYAML") from exc
+
+    files = set()
+    for path in paths:
+        if path.is_dir():
+            files.update(p for p in path.rglob("*")
+                         if p.suffix.lower() in (".yaml", ".yml") and p.is_file())
+        else:
+            files.add(path)
+    if not files:
+        raise ValueError("no YAML files found")
+
+    print("| Filename | Status | Warnings | Errors |")
+    print("|---|---|---:|---:|")
+    failed = False
+    for path in sorted(files):
+        try:
+            source = path.read_text(encoding="utf-8-sig")
+            if source.startswith("%YAML:1.0"):
+                source = source.partition("\n")[2]
+            status, warnings, errors = _audit_config(yaml.safe_load(source))
+        except (OSError, ValueError, yaml.YAMLError):
+            status, warnings, errors = "ERROR", 0, 1
+        filename = path.name.replace("|", r"\|").replace("\n", " ")
+        print(f"| {filename} | {status} | {warnings} | {errors} |")
+        failed |= errors > 0
+    return int(failed)
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError(message)
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     parser = _Parser(description=__doc__)
-    parser.add_argument("--q-pos", type=float, required=True)
-    parser.add_argument("--r-meas", type=float, required=True)
-    parser.add_argument("--fps", type=float, required=True)
-    parser.add_argument("--compare-q-pos", type=float)
-    parser.add_argument("--compare-r-meas", type=float)
-    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--markdown", action="store_true",
+                        help="summarize YAML files or directories (default: configs/)")
+    if "--markdown" in argv:
+        parser.add_argument("paths", nargs="*", type=Path, default=[Path("configs")])
+    else:
+        parser.add_argument("--q-pos", type=float, required=True)
+        parser.add_argument("--r-meas", type=float, required=True)
+        parser.add_argument("--fps", type=float, required=True)
+        parser.add_argument("--compare-q-pos", type=float)
+        parser.add_argument("--compare-r-meas", type=float)
+        parser.add_argument("--json", action="store_true")
     try:
         args = parser.parse_args(argv)
+        if args.markdown:
+            return _markdown_summary(args.paths)
         base = dict(q_pos=args.q_pos, r_meas=args.r_meas, fps=args.fps)
         if args.compare_q_pos is None and args.compare_r_meas is None:
             result = {"base": _profile(base)}

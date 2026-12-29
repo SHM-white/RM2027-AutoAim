@@ -118,7 +118,7 @@ baseline and `null` for a perturbation that cannot reach the panel distance.
 
 ## EKF tuning audit
 
-`tools/ekf_tuning_audit.py` uses only the standard library. It reports the
+`tools/ekf_tuning_audit.py` uses only the standard library for scalar profiles. It reports the
 steady-state gain, time constant and frames to 95% settling for a scalar
 random walk. Supply process variance per frame, measurement variance and
 frame rate. Use either comparison flag or both. Omitted comparison values
@@ -126,8 +126,14 @@ stay at baseline. Add `--json` for JSON output in place of Markdown.
 
 ```sh
 python3 tools/ekf_tuning_audit.py --q-pos 0.01 --r-meas 1 --fps 50 --compare-q-pos 0.04 --compare-r-meas 0.5
+python3 tools/ekf_tuning_audit.py --markdown configs/
 python3 -m unittest tools/test_ekf_tuning_audit.py
 ```
+
+With PyYAML installed, `--markdown` recursively summarizes YAML files by
+filename, status, warning count and error count. It checks `Q`/`R` lists,
+`Q_diag`/`R_diag` and scalar `q_pos`/`r_meas` values at any depth.
+Files without recognized fields show `SKIP`. Errors give exit code 1.
 
 For diagonal Q or R, `analyze_covariance_diag(values, name)` checks positive
 finite entries and warns when the condition number exceeds 1e6. The scalar
