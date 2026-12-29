@@ -107,10 +107,10 @@ def _audit_config(config):
 
 
 def _markdown_summary(paths):
-    try:
-        import yaml
-    except ImportError as exc:
-        raise ValueError("--markdown requires PyYAML") from exc
+    if __package__:
+        from .validate_configs_and_protocol import parse_yaml_with_duplicates
+    else:
+        from validate_configs_and_protocol import parse_yaml_with_duplicates
 
     files = set()
     for path in paths:
@@ -130,8 +130,9 @@ def _markdown_summary(paths):
             source = path.read_text(encoding="utf-8-sig")
             if source.startswith("%YAML:1.0"):
                 source = source.partition("\n")[2]
-            status, warnings, errors = _audit_config(yaml.safe_load(source))
-        except (OSError, ValueError, yaml.YAMLError):
+            config, _ = parse_yaml_with_duplicates(source)
+            status, warnings, errors = _audit_config(config)
+        except (OSError, ValueError):
             status, warnings, errors = "ERROR", 0, 1
         filename = path.name.replace("|", r"\|").replace("\n", " ")
         print(f"| {filename} | {status} | {warnings} | {errors} |")
