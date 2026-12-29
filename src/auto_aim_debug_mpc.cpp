@@ -1191,6 +1191,15 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   const double default_speed = yaml["default_bullet_speed"].as<double>();
   if (!std::isfinite(default_speed) || default_speed < 10 || default_speed > 25)
     throw std::runtime_error("default_bullet_speed must be within 10..25 m/s for this MPC planner");
+  const auto config_value = [&](const char * key) { return yaml[key].as<double>(-1.0); };
+  tools::logger()->info(
+    "[AutoAimDebugMPC] config_path={} enemy_color={} ekf_v1={} ekf_v1_moving_max={} "
+    "ekf_v1_z={} ekf_accel_lead_gain={} default_bullet_speed={} score_threshold={}",
+    config_path, yaml["enemy_color"].as<std::string>("unknown"),
+    config_value("ekf_v1"), config_value("ekf_v1_moving_max"), config_value("ekf_v1_z"),
+    config_value("ekf_accel_lead_gain"), config_value("default_bullet_speed"),
+    config_value("score_threshold"));
+
   OmniGuard omni_guard;
   const bool omni_enabled = omniscope && tools::omni::init(config_path, "auto_aim_mpc");
   if (omni_enabled) {
