@@ -4,11 +4,14 @@
 
 | 脚本 | 用途 | 常用参数 |
 | --- | --- | --- |
-| `validate_configs_and_protocol.py` | 检查配置、比较配置或校验串口协议 | `configs PATH [--strict] [--check-assets]`、`diff BASE_YAML TARGET_YAML`、`protocol` 均支持 `--json` |
-| `latency_budget.py` | 估算相机到舵机的延迟预算 | `--stages FILE` 读取各阶段实测耗时（JSON），省略时使用示例耗时 |
+| `validate_configs_and_protocol.py` | 检查配置、比较配置或校验串口协议 | `configs PATH [PATH ...] [--strict] [--check-assets]`、`diff BASE_YAML TARGET_YAML`、`protocol [--header FILE] [--crc-source FILE]` 均支持 `--json`、`--md-out PATH`。单独运行 `--self-test` 可自检 |
+| `calibration_audit.py` | 检查相机标定并与基准比较 | `YAML [YAML ...]`、`--compare BASE_YAML`、`--json`、`--md-out PATH`、`--strict`（有警告时也以状态码 1 退出） |
+| `camera_fov_planner.py` | 估算相机视场、光学分辨率和运动模糊 | `--config YAML`、`--fx`、`--fy`、`--width`、`--height`、`--distance`、`--exposure-ms`、`--speed`、`--json`、`--md-out PATH` |
+| `kinematic_sensitivity.py` | 分析软球运动对速度和延迟变化的敏感性 | `--config YAML`、`--distance`、`--height`、`--speed`、`--drag`、`--speed-delta`、`--latency-delta`、`--lateral-speed`、`--json`、`--md-out PATH` |
+| `ekf_tuning_audit.py` | 比较 EKF 参数或汇总配置 | `--q-pos`、`--r-meas`、`--fps`、`--compare-q-pos`、`--compare-r-meas`、`--markdown PATH`、`--json`、`--md-out PATH` |
+| `latency_budget.py` | 估算相机到舵机的延迟预算 | `--from-detect-csv FILE`、`--stages FILE`（JSON）、`--budget-ms`、`--speed`、`--omega`、`--json`、`--md-out PATH` |
 | `compare_detections.py` | 比对检测结果 | `--md-out PATH` 另存 UTF-8 Markdown 摘要，保留终端输出 |
 | `ir2onnx.py` | 检查 OpenVINO IR 或转换为 ONNX | `XML [OUT]`、`--bin`、`--inspect`、`--fq`、`--opset`、`--validate`、`--image`、`--report` |
-| 输入选项速查 | 用 `python3 tools/<脚本名> --help` 确认适用范围 | `--config` 指定配置文件，`--from-detect-csv` 从检测 CSV 导入数据 |
 
 ## 快速运行
 

@@ -161,6 +161,8 @@ def main(argv=None):
     parser.add_argument("paths", nargs="+", type=Path, metavar="YAML")
     parser.add_argument("--compare", type=Path, metavar="BASE_YAML")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--strict", action="store_true",
+                        help="exit with status 1 if any calibration reports warnings")
     parser.add_argument("--md-out", type=Path, metavar="PATH",
                         help="also write the Markdown report to PATH")
     args = parser.parse_args(argv)
@@ -191,7 +193,10 @@ def main(argv=None):
     else:
         for report in reports:
             print(_format_report(report))
-    return int(any("error" in report for report in reports))
+    return int(any(
+        "error" in report or (args.strict and report["intrinsics"]["warnings"])
+        for report in reports
+    ))
 
 
 if __name__ == "__main__":
