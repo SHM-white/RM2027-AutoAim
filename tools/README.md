@@ -1,10 +1,26 @@
-# Config and UART protocol validator
+# 离线诊断工具
+
+## 快速运行
+
+在项目根目录执行以下命令，依次检查配置、校验串口协议并估算相机到舵机的延迟预算。
+`latency_budget.py` 默认使用示例耗时，实测数据可通过 `--stages` 指定 JSON 文件传入。
+
+```sh
+python3 tools/validate_configs_and_protocol.py configs configs/sentry.yaml
+python3 tools/validate_configs_and_protocol.py protocol
+python3 tools/latency_budget.py
+```
+
+各工具的 `test_*.py` 单元测试命令见对应小节。目录中另有检测结果对比脚本
+`compare_detections.py` 和模型转换脚本 `ir2onnx.py`。
+
+## Config and UART protocol validator
 
 `tools/validate_configs_and_protocol.py` uses only the Python standard library.
 It reads the project's YAML subset, compares calibration values, and checks
 packed UART frames and CRC16 offline. It leaves input files unchanged.
 
-## Usage
+### Usage
 
 Run from the repository root. Brackets mark optional arguments.
 
@@ -30,7 +46,7 @@ python3 tools/validate_configs_and_protocol.py --self-test
 Use `-h` or `--help` for usage. Each subcommand prints text by default.
 Add `--json` to print JSON to standard output.
 
-## Results
+### Results
 
 `PASS` means no warnings or failures. `WARN` is advisory by default.
 `FAIL` returns exit code 1. Repeated keys such as `R_gimbal2imubody` or
@@ -38,7 +54,7 @@ Add `--json` to print JSON to standard output.
 wins. With `configs --strict`, duplicates become failures and any remaining
 warning also causes exit code 1.
 
-## Unit tests
+### Unit tests
 
 ```sh
 python3 -m unittest tools/test_validate_configs_and_protocol.py

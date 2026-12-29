@@ -80,6 +80,21 @@ ctest --test-dir build/contracts --output-on-failure
 可同时保存图片和对应四元数，详见 [标定采集说明](calibration/README.md)。
 当前协议字段和数据来源见 [AB 协议与数据链路](docs/protocols/gimbal-ab.md)。
 
+## 检测耗时与离线诊断
+
+`auto_aim_debug` 与 `auto_aim_debug_mpc` 默认显示检测耗时面板（`DetectionTimingPanel`），按毫秒列出
+各检测阶段的耗时及最近 60 帧的统计值。`--detect-timing=false` 可在启动时隐藏面板，
+`auto_aim_debug` 支持通过 `--target-fps` 设置面板的目标帧率（正数，默认 `100.0`）。
+
+| 按键 | 功能 |
+|---|---|
+| `T` | 显示或隐藏耗时面板 |
+| `R` | 重置耗时统计 |
+| `E` | 导出 CSV 到 `logs/detect_timing_<unix_epoch_s>.csv`，文件名使用秒级 Unix 时间戳 |
+
+`tools/` 提供配置与串口协议校验、相机标定检查、视场与分辨率估算、运动学敏感性分析、
+EKF 调参和延迟预算等离线工具。快速运行示例及参数说明见 [离线诊断工具](tools/README.md)。
+
 ## 部署与输出
 
 自启入口为 `scripts/deploy/autostart.sh`，其调用 `scripts/deploy/watchdog.sh`，
