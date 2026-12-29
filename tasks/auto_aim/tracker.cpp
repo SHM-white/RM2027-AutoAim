@@ -81,6 +81,12 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   normal_temp_lost_count_ = max_temp_lost_count_;
 
   ekf_params_.v1 = read_ekf_double(yaml, "ekf_v1", ekf_params_.v1);
+  ekf_params_.v1_z = read_ekf_double(yaml, "ekf_v1_z", ekf_params_.v1);
+  ekf_params_.v1_moving_max = read_ekf_double(yaml, "ekf_v1_moving_max", ekf_params_.v1);
+  ekf_params_.v1_speed_deadband =
+    read_ekf_double(yaml, "ekf_v1_speed_deadband", ekf_params_.v1_speed_deadband);
+  ekf_params_.v1_speed_full =
+    read_ekf_double(yaml, "ekf_v1_speed_full", ekf_params_.v1_speed_full);
   ekf_params_.v2 = read_ekf_double(yaml, "ekf_v2", ekf_params_.v2);
   ekf_params_.outpost_v1 = read_ekf_double(yaml, "ekf_outpost_v1", ekf_params_.outpost_v1);
   ekf_params_.outpost_v2 = read_ekf_double(yaml, "ekf_outpost_v2", ekf_params_.outpost_v2);

@@ -5,6 +5,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <random>
 #include <thread>
@@ -25,6 +26,10 @@ YOLOV8::YOLOV8(const std::string & config_path, bool debug)
   device_ = yaml["device"].as<std::string>();
   binary_threshold_ = yaml["threshold"].as<double>();
   min_confidence_ = yaml["min_confidence"].as<double>();
+  if (yaml["score_threshold"]) {
+    const float score = yaml["score_threshold"].as<float>();
+    if (std::isfinite(score) && score > 0.05f && score < 0.99f) score_threshold_ = score;
+  }
   int x = 0, y = 0, width = 0, height = 0;
   x = yaml["roi"]["x"].as<int>();
   y = yaml["roi"]["y"].as<int>();

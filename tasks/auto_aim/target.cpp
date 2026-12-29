@@ -1,5 +1,6 @@
 #include "target.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 
@@ -103,19 +104,39 @@ void Target::predict(double dt)
   // https://github.com/rlabbe/Kalman-and-Bayesian-Filters-in-Python/blob/master/07-Kalman-Filter-Math.ipynb
   const bool is_outpost = name == ArmorName::outpost;
   const double v1 = is_outpost ? ekf_params_.outpost_v1 : ekf_params_.v1;
+  const double v1_z =
+    is_outpost ? std::min(ekf_params_.outpost_v1, ekf_params_.v1_z) : ekf_params_.v1_z;
   const double v2 = is_outpost ? ekf_params_.outpost_v2 : ekf_params_.v2;
   auto a = dt * dt * dt * dt / 4;
   auto b = dt * dt * dt / 2;
   auto c = dt * dt;
+
+  const double horiz_speed = std::hypot(ekf_.x[1], ekf_.x[3]);
+  if (dt > 0.0 && std::isfinite(horiz_speed)) {
+    const double tau = (horiz_speed > motion_speed_ema_) ? 0.15 : 1.5;
+    const double alpha = 1.0 - std::exp(-dt / tau);
+    motion_speed_ema_ += alpha * (horiz_speed - motion_speed_ema_);
+  }
+
+  double v1_xy = v1;
+  if (!is_outpost && ekf_params_.v1_moving_max > ekf_params_.v1 &&
+      ekf_params_.v1_speed_full > ekf_params_.v1_speed_deadband) {
+    const double blend = std::clamp(
+      (motion_speed_ema_ - ekf_params_.v1_speed_deadband) /
+        (ekf_params_.v1_speed_full - ekf_params_.v1_speed_deadband),
+      0.0, 1.0);
+    v1_xy = ekf_params_.v1 + blend * (ekf_params_.v1_moving_max - ekf_params_.v1);
+  }
+
   // 预测过程噪声偏差的方差
   // clang-format off
   Eigen::MatrixXd Q{
-    {a * v1, b * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {b * v1, c * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0, a * v1, b * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0, b * v1, c * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, a * v1, b * v1,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, b * v1, c * v1,      0,      0, 0, 0, 0},
+    {a * v1_xy, b * v1_xy,         0,         0,      0,      0,      0,      0, 0, 0, 0},
+    {b * v1_xy, c * v1_xy,         0,         0,      0,      0,      0,      0, 0, 0, 0},
+    {        0,         0, a * v1_xy, b * v1_xy,      0,      0,      0,      0, 0, 0, 0},
+    {        0,         0, b * v1_xy, c * v1_xy,      0,      0,      0,      0, 0, 0, 0},
+    {     0,      0,      0,      0, a * v1_z, b * v1_z,  0,      0, 0, 0, 0},
+    {     0,      0,      0,      0, b * v1_z, c * v1_z,  0,      0, 0, 0, 0},
     {     0,      0,      0,      0,      0,      0, a * v2, b * v2, 0, 0, 0},
     {     0,      0,      0,      0,      0,      0, b * v2, c * v2, 0, 0, 0},
     {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},

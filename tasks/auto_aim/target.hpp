@@ -17,6 +17,10 @@ namespace auto_aim
 struct EkfParams
 {
   double v1 = 100.0;                 // 普通目标线性加速度方差
+  double v1_z = 1.0;                 // 竖直方向线性加速度方差（地面机器人近似平面运动）
+  double v1_moving_max = 100.0;        // 平移机动目标水平加速度方差上限
+  double v1_speed_deadband = 0.25;     // 低于该水平速度 (m/s) 保持基线 ekf_v1
+  double v1_speed_full = 0.70;         // 高于该水平速度 (m/s) 达到 v1_moving_max
   double v2 = 400.0;                 // 普通目标角加速度方差
   double outpost_v1 = 10.0;          // 前哨站线性加速度方差
   double outpost_v2 = 0.1;           // 前哨站角加速度方差
@@ -71,6 +75,7 @@ private:
 
   tools::ExtendedKalmanFilter ekf_;
   EkfParams ekf_params_;
+  double motion_speed_ema_ = 0.0;
   std::chrono::steady_clock::time_point t_;
 
   void update_ypda(const Armor & armor, int id);  // yaw pitch distance angle
