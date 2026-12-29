@@ -191,6 +191,10 @@ int main(int argc, char * argv[])
   auto last_target_send = std::chrono::steady_clock::now();
   auto last_status_send = std::chrono::steady_clock::now();
   uint32_t frame_count = 0;
+  uint32_t empty_detect_frames = 0;
+  uint32_t tracking_frames = 0;
+  uint32_t lost_frames = 0;
+  const auto session_start = std::chrono::steady_clock::now();
 
   while (!exiter.exit()) {
     camera.read(img, timestamp);
@@ -201,9 +205,13 @@ int main(int argc, char * argv[])
 
     auto armors = yolo.detect(img);
     filter_armors(armors, enemy_color, ipc.invincible(), ipc.target_selection());
+    if (armors.empty()) ++empty_detect_frames;  // Count after filtering.
 
     auto targets = tracker.track(armors, timestamp);
-    const bool lost = tracker.state() == "lost";
+    const auto & state = tracker.state();
+    const bool lost = state == "lost";
+    if (state == "tracking") ++tracking_frames;
+    if (lost) ++lost_frames;
     if (!lost) last_seen_time = timestamp;
 
     io::Command command{false, false, 0, 0};
@@ -272,6 +280,13 @@ int main(int argc, char * argv[])
     plotter.plot(json);
 #endif
   }
+
+  const double elapsed_seconds =
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - session_start).count();
+  const double avg_fps = elapsed_seconds > 0.0 ? frame_count / elapsed_seconds : 0.0;
+  tools::logger()->info(
+    "[Sentry] frame_count={} avg_fps={:.2f} empty_detect_frames={} tracking_frames={} lost_frames={}",
+    frame_count, avg_fps, empty_detect_frames, tracking_frames, lost_frames);
 
   ipc.stop();
   return 0;
