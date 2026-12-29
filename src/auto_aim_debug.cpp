@@ -41,6 +41,7 @@ const std::string keys =
   "{@config-path   | configs/sentry.yaml | yaml 配置文件路径 }"
   "{enable-control | true                | 开启云台跟随，默认开启 }"
   "{detect-timing  | true                | 显示 detect 分段耗时及最近 60 帧统计 }"
+  "{export-csv     |                     | 退出时将 detect 耗时窗口导出为 CSV 的路径}"
   "{target-fps     | 100.0               | detect 耗时面板的目标帧率（正数） }"
   "{headless       | false               | 无头模式：不创建任何窗口，终端约每秒刷新一次帧率 }"
   "{allow-unlit    | false               | 允许灯条未亮（extinguish）的装甲板参与跟踪、预测与瞄准 }"
@@ -434,8 +435,24 @@ void draw_directions(cv::Mat & canvas, const std::optional<Eigen::Quaterniond> &
   text(canvas, control_status, 990, 986, command_color, 0.5);
 }
 
+void export_timing_csv(DetectionTimingPanel & panel, const std::string & path)
+{
+  if (path.empty()) return;
+  const auto parent = std::filesystem::path(path).parent_path();
+  std::error_code ec;
+  if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+  if (ec) {
+    tools::logger()->warn("无法创建 CSV 目录 {}：{}", parent.string(), ec.message());
+  } else if (panel.export_csv(path)) {
+    tools::logger()->info("detect 耗时已导出至 {}", path);
+  } else {
+    tools::logger()->warn("detect 耗时数据为空或写入失败：{}", path);
+  }
+}
+
 int run(const std::string & config_path, bool enable_control, bool detect_timing, bool headless,
-        bool allow_unlit, bool record, double record_fps, double target_fps)
+        bool allow_unlit, bool record, double record_fps, double target_fps,
+        const std::string & export_csv_path)
 {
   const auto yaml = YAML::LoadFile(config_path);
   const double default_speed = yaml["default_bullet_speed"].as<double>();
@@ -550,6 +567,8 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
       command_q = from_ypr(view.command.yaw, view.command.pitch);
 
     if (headless) {
+      if (!export_csv_path.empty() && detect_timing && yolo.timing().valid)
+        timing_panel.add(yolo.timing());
       ++fps_frames;
       const auto fps_now = Clock::now();
       const double elapsed = std::chrono::duration<double>(fps_now - fps_window_start).count();
@@ -678,15 +697,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     if (key == 'r' || key == 'R') timing_panel.reset();
     if (key == 'e' || key == 'E') {
       const auto path = fmt::format("logs/detect_timing_{}.csv", std::time(nullptr));
-      std::error_code ec;
-      std::filesystem::create_directories("logs", ec);
-      if (ec) {
-        tools::logger()->warn("无法创建 logs 目录：{}", ec.message());
-      } else if (timing_panel.export_csv(path)) {
-        tools::logger()->info("detect 计时已导出至 {}", path);
-      } else {
-        tools::logger()->warn("detect 计时数据为空或写入失败：{}", path);
-      }
+      export_timing_csv(timing_panel, path);
     }
     if (key == 'q' || key == 'Q' || key == 27) {
       exit_reason = key == 27 ? "Esc key" : "q / Q key";
@@ -722,6 +733,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     }
   }
   worker.stop();
+  export_timing_csv(timing_panel, export_csv_path);
   timing_panel.close();
   tools::logger()->info("普通自瞄可视化正常退出：{}，已处理 {} 帧", exit_reason, frame_count);
   if (!headless && !window_closed) cv::destroyWindow(window);
@@ -731,7 +743,23 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
 
 int main(int argc, char * argv[])
 {
-  cv::CommandLineParser cli(argc, argv, keys);
+  // OpenCV expects --key=value. Also accept --export-csv PATH.
+  std::vector<std::string> options(argv, argv + argc);
+  std::vector<const char *> args{argv[0]};
+  for (int i = 1; i < argc; ++i) {
+    if (options[i] == "--export-csv") {
+      if (i + 1 == argc || options[i + 1].rfind("--", 0) == 0) {
+        tools::logger()->error("--export-csv 需要指定 CSV 路径");
+        return 1;
+      }
+      options[i] += "=" + options[i + 1];
+      args.push_back(options[i].c_str());
+      ++i;
+    } else {
+      args.push_back(options[i].c_str());
+    }
+  }
+  cv::CommandLineParser cli(static_cast<int>(args.size()), args.data(), keys);
   if (cli.has("help")) {
     cli.printMessage();
     return 0;
@@ -739,6 +767,7 @@ int main(int argc, char * argv[])
   const auto config_path = cli.get<std::string>(0);
   const auto enable_control = cli.get<bool>("enable-control");
   const auto detect_timing = cli.get<bool>("detect-timing");
+  const auto export_csv_path = cli.has("export-csv") ? cli.get<std::string>("export-csv") : "";
   const auto target_fps = cli.get<double>("target-fps");
   const auto headless = cli.get<bool>("headless");
   const auto allow_unlit = cli.get<bool>("allow-unlit");
@@ -758,7 +787,7 @@ int main(int argc, char * argv[])
   }
   try {
     return run(config_path, enable_control, detect_timing, headless, allow_unlit, record,
-               record_fps, target_fps);
+               record_fps, target_fps, export_csv_path);
   } catch (const std::exception & e) {
     tools::logger()->error("普通自瞄可视化退出：{}", e.what());
     return 1;
