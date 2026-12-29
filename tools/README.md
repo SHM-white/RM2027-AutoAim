@@ -79,3 +79,20 @@ drag values 0 and 2k. Lateral lead changes use ±10 ms of timing uncertainty
 at 1 m/s. Override these defaults with `--speed-delta`, `--latency-delta`
 and `--lateral-speed`. JSON reports `"reachable": false` for an unreachable
 baseline and `null` for a perturbation that cannot reach the panel distance.
+
+## EKF tuning audit
+
+`tools/ekf_tuning_audit.py` uses only the standard library. It reports the
+steady-state gain, time constant and frames to 95% settling for a scalar
+random walk. Supply process variance per frame, measurement variance and
+frame rate. Use either comparison flag or both. Omitted comparison values
+stay at baseline. Add `--json` for JSON output in place of Markdown.
+
+```sh
+python3 tools/ekf_tuning_audit.py --q-pos 0.01 --r-meas 1 --fps 50 --compare-q-pos 0.04 --compare-r-meas 0.5
+python3 -m unittest tools/test_ekf_tuning_audit.py
+```
+
+For diagonal Q or R, `analyze_covariance_diag(values, name)` checks positive
+finite entries and warns when the condition number exceeds 1e6. The scalar
+gain calculation assumes independent position updates and omits velocity coupling.
