@@ -5,7 +5,9 @@
 #include <list>
 #include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "io/camera.hpp"
@@ -14,6 +16,7 @@
 #include "io/uds/uds_server.hpp"
 #include "tasks/auto_aim/aimer.hpp"
 #include "tasks/auto_aim/armor.hpp"
+#include "tasks/auto_aim/planner/planner.hpp"
 #include "tasks/auto_aim/shooter.hpp"
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/target.hpp"
@@ -26,9 +29,8 @@
 
 namespace {
 
-auto_aim::Color enemy_color_from(const std::string & config_path)
+auto_aim::Color enemy_color_from(const YAML::Node & yaml)
 {
-  const auto yaml = tools::load(config_path);
   if (yaml["enemy_color"] && yaml["enemy_color"].as<std::string>() == "red")
     return auto_aim::Color::red;
   return auto_aim::Color::blue;
@@ -140,7 +142,10 @@ int main(int argc, char * argv[])
     return 0;
   }
   const auto config_path = cli.get<std::string>(0);
-  const auto enemy_color = enemy_color_from(config_path);
+  const auto yaml = tools::load(config_path);
+  const auto enemy_color = enemy_color_from(yaml);
+  const bool use_mpc_planner = yaml["use_mpc_planner"]
+    ? yaml["use_mpc_planner"].as<bool>() : (yaml["Q_yaw"] && yaml["max_yaw_acc"]);
 
   std::atomic<uint8_t> game_progress{0};
 
@@ -161,8 +166,15 @@ int main(int argc, char * argv[])
   auto_aim::YOLO yolo(config_path, false);
   auto_aim::Solver solver(config_path);
   auto_aim::Tracker tracker(config_path, solver);
-  auto_aim::Aimer aimer(config_path);
-  auto_aim::Shooter shooter(config_path);
+  std::optional<auto_aim::Planner> planner;
+  std::optional<auto_aim::Aimer> aimer;
+  std::optional<auto_aim::Shooter> shooter;
+  if (use_mpc_planner) {
+    planner.emplace(config_path);
+  } else {
+    aimer.emplace(config_path);
+    shooter.emplace(config_path);
+  }
 
   cv::Mat img;
   std::chrono::steady_clock::time_point timestamp;
@@ -182,10 +194,12 @@ int main(int argc, char * argv[])
     filter_armors(armors, enemy_color, ipc.invincible(), ipc.target_selection());
 
     auto targets = tracker.track(armors, timestamp);
-    if (tracker.state() != "lost") last_seen_time = timestamp;
+    const bool lost = tracker.state() == "lost";
+    if (!lost) last_seen_time = timestamp;
 
     io::Command command{false, false, 0, 0};
-    if (tracker.state() == "lost") {
+    auto_aim::Plan plan{};
+    if (lost) {
       if (std::chrono::duration<double>(timestamp - last_seen_time).count() > 1.0) {
         static auto t0 = timestamp;
         const double t = std::chrono::duration<double>(timestamp - t0).count();
@@ -193,20 +207,30 @@ int main(int argc, char * argv[])
         command.yaw = 0.5 * std::sin(t * 0.6) * M_PI;
         command.pitch = 15.0 / 57.3 * std::sin(t * 5.0) + 7.5 / 57.3;
       }
+    } else if (planner) {
+      std::optional<auto_aim::Target> opt_target;
+      if (!targets.empty()) opt_target.emplace(targets.front());
+      plan = planner->plan(
+        std::move(opt_target), gimbal.state().bullet_speed,
+        Eigen::Vector2d(gimbal_pos[0], gimbal_pos[1]));
     } else {
-      command = aimer.aim(targets, timestamp, gimbal.state().bullet_speed);
+      command = aimer->aim(targets, timestamp, gimbal.state().bullet_speed);
     }
 
     const auto dec = ipc.command();
     const bool allow_fire =
       dec.fire_enable != 0 && dec.mode != static_cast<uint8_t>(io::uds::Mode::Retreat);
-    if (tracker.state() != "lost") {
-      command.shoot = shooter.shoot(command, aimer, targets, gimbal_pos) && allow_fire;
+    if (!lost && planner) {
+      command = {plan.control, plan.fire && allow_fire, plan.yaw, plan.pitch};
+      gimbal.send(
+        plan.control, command.shoot, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch,
+        plan.pitch_vel, plan.pitch_acc);
     } else {
-      command.shoot = false;
+      if (!lost) {
+        command.shoot = shooter->shoot(command, *aimer, targets, gimbal_pos) && allow_fire;
+      }
+      gimbal.send(command);
     }
-
-    gimbal.send(command);
 
     const auto now = std::chrono::steady_clock::now();
     if (now - last_target_send >= std::chrono::milliseconds(20)) {

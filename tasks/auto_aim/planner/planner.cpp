@@ -1,7 +1,10 @@
 #include "planner.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "tools/math_tools.hpp"
@@ -19,6 +22,7 @@ Planner::Planner(const std::string & config_path, bool collect_trace)
   yaw_offset_ = tools::read<double>(yaml, "yaw_offset") / 57.3;
   pitch_offset_ = tools::read<double>(yaml, "pitch_offset") / 57.3;
   fire_thresh_ = tools::read<double>(yaml, "fire_thresh");
+  actual_aim_tol_rad_ = yaml["actual_aim_tol_rad"] ? yaml["actual_aim_tol_rad"].as<double>() : 0.0;
   auto_fire_ = yaml["auto_fire"] ? yaml["auto_fire"].as<bool>() : true;
   decision_speed_ = tools::read<double>(yaml, "decision_speed");
   high_speed_delay_time_ = tools::read<double>(yaml, "high_speed_delay_time");
@@ -48,22 +52,33 @@ Plan Planner::plan(Target target, double bullet_speed)
     bullet_speed = default_bullet_speed_;
   }
 
-  // 1. Predict fly_time
-  Eigen::Vector3d xyz;
-  auto min_dist = 1e10;
-  for (auto & xyza : target.armor_xyza_list()) {
-    auto dist = xyza.head<2>().norm();
-    if (dist < min_dist) {
-      min_dist = dist;
-      xyz = xyza.head<3>();
+  // 1. Refine flight time from the same target state on each iteration.
+  double fly_time = 0.0;
+  for (int i = 0; i < 3; ++i) {
+    auto target_iter = target;
+    target_iter.predict(fly_time);
+    double min_dist = std::numeric_limits<double>::infinity();
+    double z = 0.0;
+    for (const auto & xyza : target_iter.armor_xyza_list()) {
+      const double dist = xyza.head<2>().norm();
+      if (dist < min_dist) {
+        min_dist = dist;
+        z = xyza.z();
+      }
     }
+    if (!std::isfinite(min_dist) || !std::isfinite(z)) return {};
+    const double horiz_dist =
+      std::sqrt(std::max(0.0, min_dist * min_dist - t_muzzle2gimbal_.y() * t_muzzle2gimbal_.y()));
+    const auto bullet_traj = tools::Trajectory(
+      bullet_speed, horiz_dist, z, t_muzzle2gimbal_.x(), t_muzzle2gimbal_.z());
+    if (bullet_traj.unsolvable || !std::isfinite(bullet_traj.fly_time)) return {};
+
+    const double new_fly_time = bullet_traj.fly_time;
+    const bool converged = std::abs(new_fly_time - fly_time) < 1e-4;
+    fly_time = new_fly_time;
+    if (converged) break;
   }
-  const double horiz_dist =
-    std::sqrt(std::max(0.0, min_dist * min_dist - t_muzzle2gimbal_.y() * t_muzzle2gimbal_.y()));
-  auto bullet_traj = tools::Trajectory(
-    bullet_speed, horiz_dist, xyz.z(), t_muzzle2gimbal_.x(), t_muzzle2gimbal_.z());
-  if (bullet_traj.unsolvable) return {false};
-  target.predict(bullet_traj.fly_time);
+  target.predict(fly_time);
 
   // 2. Get trajectory
   double yaw0;
@@ -122,7 +137,7 @@ Plan Planner::plan(Target target, double bullet_speed)
     trace.solution.block(2, 0, 2, HORIZON) = pitch_solver_->work->x;
     trace.solution.row(0).array() += yaw0;
     trace.bullet_speed = bullet_speed;
-    trace.fly_time = bullet_traj.fly_time;
+    trace.fly_time = fly_time;
     debug_xyza = trace.aim_xyza[HALF_HORIZON];
     trace_ = std::move(trace);
   }
@@ -131,17 +146,30 @@ Plan Planner::plan(Target target, double bullet_speed)
 
 Plan Planner::plan(std::optional<Target> target, double bullet_speed)
 {
+  return plan(std::move(target), bullet_speed, std::nullopt);
+}
+
+Plan Planner::plan(
+  std::optional<Target> target, double bullet_speed, std::optional<Eigen::Vector2d> actual_gimbal_yp)
+{
   trace_.reset();
   if (!target.has_value()) return {false};
 
-  double delay_time =
-    std::abs(target->ekf_x()[7]) > decision_speed_ ? high_speed_delay_time_ : low_speed_delay_time_;
+  const double speed = std::abs(target->ekf_x()[7]);
+  const double blend = std::clamp((speed - (decision_speed_ - 1.5)) / 3.0, 0.0, 1.0);
+  const double delay_time = (1.0 - blend) * low_speed_delay_time_ + blend * high_speed_delay_time_;
 
   auto future = std::chrono::steady_clock::now() + std::chrono::microseconds(int(delay_time * 1e6));
 
   target->predict(future);
 
-  return plan(*target, bullet_speed);
+  auto result = plan(std::move(*target), bullet_speed);
+  if (result.fire && actual_aim_tol_rad_ > 0.0 && actual_gimbal_yp.has_value()) {
+    result.fire = std::hypot(
+      tools::limit_rad(result.target_yaw - (*actual_gimbal_yp)[0]),
+      result.target_pitch - (*actual_gimbal_yp)[1]) <= actual_aim_tol_rad_;
+  }
+  return result;
 }
 
 void Planner::setup_yaw_solver(const std::string & config_path)

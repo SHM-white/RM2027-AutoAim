@@ -240,7 +240,12 @@ private:
         output.status = "No tracked target";
       else {
         try {
-          output.plan = planner_.plan(input.target, input.bullet_speed);
+          std::optional<Eigen::Vector2d> actual_gimbal_yp;
+          if (control_gimbal_) {
+            const auto state = control_gimbal_->state();
+            actual_gimbal_yp.emplace(state.yaw, state.pitch);
+          }
+          output.plan = planner_.plan(input.target, input.bullet_speed, actual_gimbal_yp);
           if (output.plan.control && planner_.trace() &&
               planner_.trace()->reference.allFinite() &&
               planner_.trace()->solution.allFinite() &&
