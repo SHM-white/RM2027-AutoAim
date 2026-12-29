@@ -185,6 +185,7 @@ def main(argv=None):
     parser.add_argument("--latency-delta", type=float, default=10.0, help="timing change (ms)")
     parser.add_argument("--lateral-speed", type=float, default=1.0, help="lateral speed (m/s)")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--md-out", type=Path, metavar="PATH", help="also save the Markdown report to PATH")
     args = parser.parse_args(argv)
     if args.config is not None:
         try:
@@ -215,7 +216,14 @@ def main(argv=None):
     except ValueError as error:
         parser.error(str(error))
     result.update(offsets)
-    print(json.dumps(result, indent=2, allow_nan=False) if args.json else _markdown(result))
+    report = _markdown(result) if not args.json or args.md_out is not None else None
+    if args.md_out is not None:
+        try:
+            args.md_out.parent.mkdir(parents=True, exist_ok=True)
+            args.md_out.write_text(report + "\n", encoding="utf-8")
+        except OSError as error:
+            parser.error(f"--md-out {args.md_out}: {error}")
+    print(json.dumps(result, indent=2, allow_nan=False) if args.json else report)
 
 
 if __name__ == "__main__":

@@ -101,7 +101,8 @@ Distance is in metres and relative speed is in metres per second.
 
 `tools/kinematic_sensitivity.py` uses the Python standard library to sample
 trajectories with RK4 (1 ms steps) and solve for the lower arc to an LED panel.
-Run from the repository root. Add `--json` for machine-readable output.
+Run from the repository root. Add `--json` for machine-readable output or use
+`--md-out <PATH>` with either output format to also save the Markdown report.
 
 ```sh
 python3 tools/kinematic_sensitivity.py --distance 4 --height 0.5 --speed 8 --drag 0.2
