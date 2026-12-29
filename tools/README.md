@@ -139,6 +139,7 @@ gives a budget estimate, not a measured end-to-end percentile.
 
 ```sh
 python3 tools/latency_budget.py
+python3 tools/latency_budget.py --from-detect-csv 'logs/detect_timing_<ts>.csv'
 python3 tools/latency_budget.py --stages stages.json --budget-ms 35 --speed 2 --omega 90 --json
 python3 -m unittest tools/test_latency_budget.py
 ```
