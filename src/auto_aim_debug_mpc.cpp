@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <deque>
 #include <list>
 #include <memory>
@@ -45,6 +46,7 @@ const std::string keys =
   "{enable-control | true                | 开启云台跟随，默认开启，始终不开火 }"
   "{detect-timing  | true                | 显示 detect 分段耗时及最近 60 帧统计 }"
   "{export-csv     |                     | 退出时将 detect 耗时窗口导出为 CSV 的路径}"
+  "{summary-json   |                     | 退出时将跟踪统计摘要写入 JSON 文件}"
   "{max-frames     |                     | 处理 N 帧后退出（正整数，默认不限） }"
   "{target-fps     | 100.0               | detect 耗时面板的目标帧率（正数） }"
   "{headless       | false               | 无头模式：不创建任何窗口，终端约每秒刷新一次帧率 }"
@@ -1183,7 +1185,7 @@ private:
 
 int run(const std::string & config_path, bool enable_control, bool detect_timing, bool headless,
         bool omniscope, bool allow_unlit, bool record, double record_fps, double target_fps,
-        const std::string & export_csv_path, int max_frames)
+        const std::string & export_csv_path, const std::string & summary_json_path, int max_frames)
 {
   const auto yaml = YAML::LoadFile(config_path);
   const double default_speed = yaml["default_bullet_speed"].as<double>();
@@ -1539,6 +1541,29 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     "temp_lost -> tracking {} 次 | 非 lost -> lost {} 次",
     empty_detect_frames, frame_count > 0 ? fmt::format(" ({:.1f}%)", 100.0 * empty_detect_frames / frame_count) : "",
     tracking_frames, temp_lost_entries, temp_lost_recoveries, full_lost_entries);
+  if (!summary_json_path.empty()) {
+    const nlohmann::json summary = {
+      {"frames", frame_count},
+      {"empty_detect_frames", empty_detect_frames},
+      {"empty_detect_rate", frame_count > 0 ? double(empty_detect_frames) / frame_count : 0.0},
+      {"tracking_frames", tracking_frames},
+      {"temp_lost_entries", temp_lost_entries},
+      {"temp_lost_recoveries", temp_lost_recoveries},
+      {"full_lost_entries", full_lost_entries},
+      {"exit_reason", exit_reason}
+    };
+    const auto parent = std::filesystem::path(summary_json_path).parent_path();
+    std::error_code ec;
+    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+    if (ec) {
+      tools::logger()->warn("无法创建 JSON 目录 {}：{}", parent.string(), ec.message());
+    } else {
+      std::ofstream output(summary_json_path);
+      output << summary.dump(2) << '\n';
+      output.close();
+      if (!output) tools::logger()->warn("跟踪统计摘要写入失败：{}", summary_json_path);
+    }
+  }
   return 0;
 }
 }  // namespace
@@ -1553,10 +1578,13 @@ int main(int argc, char * argv[])
   std::vector<const char *> args{argv[0]};
   for (int i = 1; i < argc; ++i) {
     auto & option = options[i];
-    if (option == "--max-frames" || option == "--export-csv") {
+    if (option == "--max-frames" || option == "--export-csv" || option == "--summary-json") {
       if (i + 1 == argc || options[i + 1].rfind("--", 0) == 0) {
-        tools::logger()->error("{}", option == "--max-frames" ? "--max-frames 需要指定正整数 N"
-                                                             : "--export-csv 需要指定 CSV 路径");
+        if (option == "--max-frames") {
+          tools::logger()->error("--max-frames 需要指定正整数 N");
+        } else {
+          tools::logger()->error("{} 需要指定 {} 路径", option, option == "--export-csv" ? "CSV" : "JSON");
+        }
         return 1;
       }
       option += "=" + options[++i];
@@ -1569,9 +1597,10 @@ int main(int argc, char * argv[])
         tools::logger()->error("--max-frames N 必须为正整数，当前为 '{}'", value);
         return 1;
       }
-    } else if (option.rfind("--export-csv=", 0) == 0 &&
+    } else if ((option.rfind("--export-csv=", 0) == 0 || option.rfind("--summary-json=", 0) == 0) &&
                option.find_first_not_of(" \t", option.find('=') + 1) == std::string::npos) {
-      tools::logger()->error("--export-csv 需要指定 CSV 路径");
+      const auto key = option.substr(0, option.find('='));
+      tools::logger()->error("{} 需要指定 {} 路径", key, key == "--export-csv" ? "CSV" : "JSON");
       return 1;
     }
     args.push_back(option.c_str());
@@ -1585,6 +1614,7 @@ int main(int argc, char * argv[])
   const auto enable_control = cli.get<bool>("enable-control");
   const auto detect_timing = cli.get<bool>("detect-timing");
   const auto export_csv_path = cli.has("export-csv") ? cli.get<std::string>("export-csv") : "";
+  const auto summary_json_path = cli.has("summary-json") ? cli.get<std::string>("summary-json") : "";
   const auto headless = cli.get<bool>("headless");
   const auto omniscope = cli.get<bool>("omniscope");
   const auto allow_unlit = cli.get<bool>("allow-unlit");
@@ -1605,7 +1635,7 @@ int main(int argc, char * argv[])
   }
   try {
     return run(config_path, enable_control, detect_timing, headless, omniscope, allow_unlit, record,
-      record_fps, target_fps, export_csv_path, max_frames);
+      record_fps, target_fps, export_csv_path, summary_json_path, max_frames);
   } catch (const std::exception & e) {
     tools::logger()->error("自瞄可视化退出：{}", e.what());
     return 1;
