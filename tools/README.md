@@ -1,9 +1,18 @@
 # 离线诊断工具
 
+## 离线 Python 工具速查
+
+| 脚本 | 用途 | 常用参数 |
+| --- | --- | --- |
+| `validate_configs_and_protocol.py` | 检查配置、比较配置或校验串口协议 | `configs PATH [--strict] [--check-assets]`、`diff BASE_YAML TARGET_YAML`、`protocol` 均支持 `--json` |
+| `latency_budget.py` | 估算相机到舵机的延迟预算 | `--stages FILE` 读取各阶段实测耗时（JSON），省略时使用示例耗时 |
+| `compare_detections.py` | 比对检测结果 | `--md-out PATH` 另存 UTF-8 Markdown 摘要，保留终端输出 |
+| `ir2onnx.py` | 检查 OpenVINO IR 或转换为 ONNX | `XML [OUT]`、`--bin`、`--inspect`、`--fq`、`--opset`、`--validate`、`--image`、`--report` |
+| 输入选项速查 | 用 `python3 tools/<脚本名> --help` 确认适用范围 | `--config` 指定配置文件，`--from-detect-csv` 从检测 CSV 导入数据 |
+
 ## 快速运行
 
 在项目根目录执行以下命令，依次检查配置、校验串口协议并估算相机到舵机的延迟预算。
-`latency_budget.py` 默认使用示例耗时，实测数据可通过 `--stages` 指定 JSON 文件传入。
 
 ```sh
 python3 tools/validate_configs_and_protocol.py configs configs/sentry.yaml
@@ -11,10 +20,7 @@ python3 tools/validate_configs_and_protocol.py protocol
 python3 tools/latency_budget.py
 ```
 
-各工具的 `test_*.py` 单元测试命令见对应小节。目录中另有检测结果对比脚本
-`compare_detections.py` 和模型转换脚本 `ir2onnx.py`。
-
-运行 `compare_detections.py` 时，可加 `--md-out <PATH>` 将比对摘要另存为 UTF-8 Markdown 文件，终端输出保持不变。
+各工具的 `test_*.py` 单元测试命令见对应小节。
 
 ## Config and UART protocol validator
 

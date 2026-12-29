@@ -14,7 +14,7 @@ OpenVINO 只提供 ONNX/TF/Paddle -> IR 的单向转换，没有官方反向导�
 
 用法
 ----
-  # 只解析、自检（不需要安装 onnx，可在任何机器上跑）
+  # 只解析、自检（只需安装 numpy）
   python3 tools/ir2onnx.py assets/yolo11.xml --inspect
 
   # 转换
@@ -26,7 +26,8 @@ OpenVINO 只提供 ONNX/TF/Paddle -> IR 的单向转换，没有官方反向导�
 
 依赖
 ----
-  numpy；转换时额外需要 onnx（pip install onnx）
+  --help 仅需 Python 标准库。检查模型需要 numpy，转换时额外需要 onnx。
+  --validate 还需要 OpenVINO、ONNX Runtime 和 OpenCV。
 
 注意
 ----
@@ -41,16 +42,15 @@ import sys
 from collections import Counter
 import xml.etree.ElementTree as ET
 
-import numpy as np
-
+# 使用 NumPy 类型名，让命令行帮助和路径检查只依赖标准库。
 DTYPES = {
-  'f32': (np.float32, 'FLOAT'),
-  'f16': (np.float16, 'FLOAT16'),
-  'i8': (np.int8, 'INT8'),
-  'u8': (np.uint8, 'UINT8'),
-  'i32': (np.int32, 'INT32'),
-  'i64': (np.int64, 'INT64'),
-  'boolean': (np.bool_, 'BOOL'),
+  'f32': ('float32', 'FLOAT'),
+  'f16': ('float16', 'FLOAT16'),
+  'i8': ('int8', 'INT8'),
+  'u8': ('uint8', 'UINT8'),
+  'i32': ('int32', 'INT32'),
+  'i64': ('int64', 'INT64'),
+  'boolean': ('bool', 'BOOL'),
 }
 
 FOLDABLE = {
@@ -66,10 +66,14 @@ SUPPORTED_EMIT = {
 }
 
 
+def weights_path(xml_path, bin_path):
+  return bin_path or os.path.splitext(xml_path)[0] + '.bin'
+
+
 class IRModel:
   def __init__(self, xml_path, bin_path=None):
     self.xml_path = xml_path
-    self.bin_path = bin_path or os.path.splitext(xml_path)[0] + '.bin'
+    self.bin_path = weights_path(xml_path, bin_path)
     self.root = ET.parse(xml_path).getroot()
     with open(self.bin_path, 'rb') as f:
       self.bin = f.read()
@@ -125,6 +129,8 @@ class IRModel:
 
   # ---------- constants ----------
   def read_const(self, lid):
+    import numpy as np
+
     d = self.layers[lid].find('data')
     if d is None:
       raise ValueError('layer %s is not a Const' % lid)
@@ -151,6 +157,8 @@ class IRModel:
     if t == 'Const':
       v = self.read_const(lid)
     elif t == 'ShapeOf':
+      import numpy as np
+
       # 输入是动态张量，但 XML 里记录了静态 shape，直接折叠成常量数组
       a = self.attr(lid)
       dtype = np.int64 if a.get('output_type', 'i64') == 'i64' else np.int32
@@ -166,6 +174,8 @@ class IRModel:
     return v
 
   def _eval_fold(self, lid, t, vals):
+    import numpy as np
+
     a = self.attr(lid)
     if t == 'Convert':
       return vals[0].astype(DTYPES[a['destination_type']][0])
@@ -286,6 +296,8 @@ class Builder:
     return getattr(self.TensorProto, DTYPES[t][1])
 
   def _init(self, arr):
+    import numpy as np
+
     key = (arr.dtype.str, arr.shape, arr.tobytes())
     if key in self.init_cache:
       return self.init_cache[key]
@@ -351,6 +363,8 @@ class Builder:
     return model
 
   def _emit(self, lid, t):
+    import numpy as np
+
     ir = self.ir
     a = ir.attr(lid)
     H = self.helper
@@ -564,6 +578,7 @@ class Builder:
 def validate(ir, onnx_path, fq, image_path=None):
   """同一份 RGB/NCHW/0~1 输入，检查 IR、ORT 与 OpenCV CPU 输出。"""
   import cv2
+  import numpy as np
   import onnxruntime as ort
   import openvino as ov
 
@@ -657,13 +672,15 @@ def validate(ir, onnx_path, fq, image_path=None):
 
 
 def main():
-  ap = argparse.ArgumentParser(description='OpenVINO IR -> ONNX（YOLO 检测模型）')
-  ap.add_argument('xml', help='输入 .xml')
-  ap.add_argument('out', nargs='?', help='输出 .onnx')
-  ap.add_argument('--bin', default=None, help='.bin 路径（默认同名）')
+  ap = argparse.ArgumentParser(
+    description='检查 OpenVINO IR 模型（.xml 和 .bin），或将其转换为 ONNX。')
+  ap.add_argument('xml', help='输入模型的 .xml 文件路径')
+  ap.add_argument('out', nargs='?', help='输出 .onnx 文件路径，省略时仅检查模型')
+  ap.add_argument('--bin', help='权重文件路径，默认使用与 .xml 同目录、同名的 .bin')
   ap.add_argument('--fq', choices=['drop', 'exact'], default='drop',
-                  help='FakeQuantize 处理方式：drop=恒等（推荐，利于 OpenCV DNN）')
-  ap.add_argument('--opset', type=int, choices=range(13, 18), default=13)
+                  help='FakeQuantize 处理方式，drop 跳过量化（默认），exact 保留模拟量化')
+  ap.add_argument('--opset', type=int, choices=range(13, 18), default=13,
+                  help='ONNX 算子集版本（默认 13）')
   ap.add_argument('--inspect', action='store_true', help='只解析并打印统计，不写 ONNX')
   ap.add_argument('--validate', action='store_true', help='转换后对比 IR/ORT/OpenCV CPU')
   ap.add_argument('--image', help='验证图片（按项目方式填充、RGB、归一化；默认固定随机输入）')
@@ -674,7 +691,17 @@ def main():
   if args.validate and (args.inspect or not args.out):
     ap.error('--validate 需要输出路径，且不能与 --inspect 同用')
 
-  ir = IRModel(args.xml, args.bin)
+  if not os.path.isfile(args.xml):
+    ap.error(f'输入 XML 文件不存在或不是普通文件：{args.xml}')
+  bin_path = weights_path(args.xml, args.bin)
+  if not os.path.isfile(bin_path):
+    ap.error(f'权重文件不存在或不是普通文件：{bin_path}（可用 --bin 指定）')
+  try:
+    ir = IRModel(args.xml, bin_path)
+  except OSError as exc:
+    ap.error(f'无法读取模型文件：{exc}')
+  except ET.ParseError as exc:
+    ap.error(f'无法解析 XML 文件 {args.xml}：{exc}')
   if args.inspect or not args.out:
     return 0 if inspect(ir) else 1
 
