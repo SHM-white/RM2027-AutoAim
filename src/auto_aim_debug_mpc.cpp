@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <ctime>
+#include <filesystem>
 #include <deque>
 #include <list>
 #include <memory>
@@ -603,6 +605,17 @@ private:
         if (key == 't' || key == 'T') {
           timing_panel_.toggle();
           force_redraw = true;
+        }
+        if (key == 'e' || key == 'E') {
+          const auto path = fmt::format("logs/detect_timing_{}.csv", std::time(nullptr));
+          std::error_code ec;
+          std::filesystem::create_directories("logs", ec);
+          if (ec)
+            tools::logger()->warn("无法创建 logs 目录：{}", ec.message());
+          else if (timing_panel_.export_csv(path))
+            tools::logger()->info("detect 耗时已导出至 {}", path);
+          else
+            tools::logger()->warn("detect 耗时导出失败：无数据或无法写入 {}", path);
         }
         if (key == 'h' || key == 'H') {
           horizon_ = !horizon_;

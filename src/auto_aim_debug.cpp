@@ -41,6 +41,7 @@ const std::string keys =
   "{@config-path   | configs/sentry.yaml | yaml 配置文件路径 }"
   "{enable-control | true                | 开启云台跟随，默认开启 }"
   "{detect-timing  | true                | 显示 detect 分段耗时及最近 60 帧统计 }"
+  "{target-fps     | 100.0               | detect 耗时面板的目标帧率（正数） }"
   "{headless       | false               | 无头模式：不创建任何窗口，终端约每秒刷新一次帧率 }"
   "{allow-unlit    | false               | 允许灯条未亮（extinguish）的装甲板参与跟踪、预测与瞄准 }"
   "{record         | false               | 保存视频与对应云台四元数到 records/（仅记录云台姿态有效的帧）}"
@@ -434,7 +435,7 @@ void draw_directions(cv::Mat & canvas, const std::optional<Eigen::Quaterniond> &
 }
 
 int run(const std::string & config_path, bool enable_control, bool detect_timing, bool headless,
-        bool allow_unlit, bool record, double record_fps)
+        bool allow_unlit, bool record, double record_fps, double target_fps)
 {
   const auto yaml = YAML::LoadFile(config_path);
   const double default_speed = yaml["default_bullet_speed"].as<double>();
@@ -449,6 +450,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   auto_aim::YOLO yolo(config_path, false);
   yolo.set_timing_enabled(detect_timing);
   DetectionTimingPanel timing_panel(detect_timing && !headless);
+  timing_panel.set_target_fps(target_fps);
   auto_aim::Solver solver(config_path);
   auto tracker = std::make_unique<auto_aim::Tracker>(config_path, solver);
   tracker->set_allow_unlit(allow_unlit);
@@ -737,6 +739,7 @@ int main(int argc, char * argv[])
   const auto config_path = cli.get<std::string>(0);
   const auto enable_control = cli.get<bool>("enable-control");
   const auto detect_timing = cli.get<bool>("detect-timing");
+  const auto target_fps = cli.get<double>("target-fps");
   const auto headless = cli.get<bool>("headless");
   const auto allow_unlit = cli.get<bool>("allow-unlit");
   const auto record = cli.get<bool>("record");
@@ -745,12 +748,17 @@ int main(int argc, char * argv[])
     cli.printErrors();
     return 1;
   }
+  if (!std::isfinite(target_fps) || target_fps <= 0) {
+    tools::logger()->error("target-fps 必须为有限正数，当前为 {}", target_fps);
+    return 1;
+  }
   if (!std::isfinite(record_fps) || record_fps <= 0) {
     tools::logger()->error("record-fps 必须为正数，当前为 {}", record_fps);
     return 1;
   }
   try {
-    return run(config_path, enable_control, detect_timing, headless, allow_unlit, record, record_fps);
+    return run(config_path, enable_control, detect_timing, headless, allow_unlit, record,
+               record_fps, target_fps);
   } catch (const std::exception & e) {
     tools::logger()->error("普通自瞄可视化退出：{}", e.what());
     return 1;
