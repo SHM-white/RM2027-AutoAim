@@ -43,3 +43,21 @@ warning also causes exit code 1.
 ```sh
 python3 -m unittest tools/test_validate_configs_and_protocol.py
 ```
+
+## Camera calibration audit
+
+`tools/calibration_audit.py` checks camera intrinsics, Brown–Conrady projection
+with four or five coefficients, both SO(3) rotations and the translation vector.
+Run from the repository root with one or more complete calibration files.
+
+```sh
+python3 tools/calibration_audit.py configs/demo.yaml configs/mvs.yaml
+python3 tools/calibration_audit.py configs/demo.yaml --compare configs/example.yaml --json
+python3 -m unittest tools/test_calibration_audit.py
+```
+
+`--compare` lists the base first, then reports each target's intrinsic changes
+(target minus base in pixels), rotation differences in degrees and translation
+distance in the input units. An aspect ratio more than 2% from 1 or `|k1| > 1`
+produces a warning. Warnings alone return 0. Missing or invalid calibration
+data and read errors return 1.
