@@ -1233,6 +1233,12 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   cv::Mat image;
   Clock::time_point image_time;
   int frame_count = 0;
+  int empty_detect_frames = 0;
+  int temp_lost_entries = 0;
+  int temp_lost_recoveries = 0;
+  int full_lost_entries = 0;
+  int tracking_frames = 0;
+  std::string prev_tracker_state = tracker->state();
   int fps_frames = 0;
   auto fps_window_start = Clock::now();
   bool had_pose = false;
@@ -1290,6 +1296,13 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
       feedback ? feedback->generation : 0);
     const auto tracking_finish = Clock::now();
     const auto snapshot_time = Clock::now();
+    if (detections.empty()) ++empty_detect_frames;
+    if (tracker_state == "tracking") ++tracking_frames;
+    if (prev_tracker_state == "tracking" && tracker_state == "temp_lost") ++temp_lost_entries;
+    if (prev_tracker_state == "temp_lost" && tracker_state == "tracking") ++temp_lost_recoveries;
+    if (prev_tracker_state != "lost" && tracker_state == "lost") ++full_lost_entries;
+    prev_tracker_state = tracker_state;
+
     const double frame_seconds = std::chrono::duration<double>(snapshot_time - previous_frame).count();
     previous_frame = snapshot_time;
     const double inst_fps = frame_seconds > 0 ? 1 / frame_seconds : 0;
@@ -1521,6 +1534,11 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   }
   worker.stop();
   tools::logger()->info("自瞄可视化正常退出：{}，已处理 {} 帧", exit_reason, frame_count);
+  tools::logger()->info(
+    "跟踪统计：空检测 {} 帧{} | tracking {} 帧 | tracking -> temp_lost {} 次 | "
+    "temp_lost -> tracking {} 次 | 非 lost -> lost {} 次",
+    empty_detect_frames, frame_count > 0 ? fmt::format(" ({:.1f}%)", 100.0 * empty_detect_frames / frame_count) : "",
+    tracking_frames, temp_lost_entries, temp_lost_recoveries, full_lost_entries);
   return 0;
 }
 }  // namespace
