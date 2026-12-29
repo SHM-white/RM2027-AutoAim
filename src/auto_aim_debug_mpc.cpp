@@ -42,6 +42,7 @@ const std::string keys =
   "{@config-path   | configs/sentry.yaml | yaml 配置文件路径 }"
   "{enable-control | true                | 开启云台跟随，默认开启，始终不开火 }"
   "{detect-timing  | true                | 显示 detect 分段耗时及最近 60 帧统计 }"
+  "{target-fps     | 100.0               | detect 耗时面板的目标帧率（正数） }"
   "{headless       | false               | 无头模式：不创建任何窗口，终端约每秒刷新一次帧率 }"
   "{omniscope      | true                | 启用 OmniScope 局域网遥测/网页调试（曲线、3D、图像、日志） }"
   "{allow-unlit    | false               | 允许灯条未亮（extinguish）的装甲板参与跟踪、预测与瞄准 }"
@@ -519,7 +520,8 @@ struct GuiSnapshot
 class GuiWorker
 {
 public:
-  GuiWorker(const std::string & config_path, bool enable_control, bool detect_timing)
+  GuiWorker(const std::string & config_path, bool enable_control, bool detect_timing,
+            double target_fps)
   : enable_control_(enable_control),
     detect_timing_(detect_timing),
     window_(enable_control ? "Auto aim MPC - FOLLOW / NO FIRE" : "Auto aim MPC - RX ONLY"),
@@ -527,6 +529,7 @@ public:
     solver_(config_path),
     timing_panel_(detect_timing)
   {
+    timing_panel_.set_target_fps(target_fps);
     const auto yaml = YAML::LoadFile(config_path);
     yaw_offset_ = yaml["yaw_offset"].as<double>();
     pitch_offset_ = yaml["pitch_offset"].as<double>();
@@ -1158,7 +1161,7 @@ private:
 };
 
 int run(const std::string & config_path, bool enable_control, bool detect_timing, bool headless,
-        bool omniscope, bool allow_unlit, bool record, double record_fps)
+        bool omniscope, bool allow_unlit, bool record, double record_fps, double target_fps)
 {
   const auto yaml = YAML::LoadFile(config_path);
   const double default_speed = yaml["default_bullet_speed"].as<double>();
@@ -1197,7 +1200,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
 
   std::unique_ptr<GuiWorker> gui;
   if (!headless)
-    gui = std::make_unique<GuiWorker>(config_path, enable_control, detect_timing);
+    gui = std::make_unique<GuiWorker>(config_path, enable_control, detect_timing, target_fps);
 
   cv::Mat image;
   Clock::time_point image_time;
@@ -1497,6 +1500,7 @@ int main(int argc, char * argv[])
   const auto allow_unlit = cli.get<bool>("allow-unlit");
   const auto record = cli.get<bool>("record");
   const auto record_fps = cli.get<double>("record-fps");
+  const auto target_fps = cli.get<double>("target-fps");
   if (!cli.check()) {
     cli.printErrors();
     return 1;
@@ -1505,9 +1509,13 @@ int main(int argc, char * argv[])
     tools::logger()->error("record-fps 必须为正数，当前为 {}", record_fps);
     return 1;
   }
+  if (!std::isfinite(target_fps) || target_fps <= 0) {
+    tools::logger()->error("target-fps 必须为有限正数，当前为 {}", target_fps);
+    return 1;
+  }
   try {
     return run(config_path, enable_control, detect_timing, headless, omniscope, allow_unlit, record,
-      record_fps);
+      record_fps, target_fps);
   } catch (const std::exception & e) {
     tools::logger()->error("自瞄可视化退出：{}", e.what());
     return 1;

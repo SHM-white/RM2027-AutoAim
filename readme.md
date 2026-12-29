@@ -84,7 +84,7 @@ ctest --test-dir build/contracts --output-on-failure
 
 `auto_aim_debug` 与 `auto_aim_debug_mpc` 默认显示检测耗时面板（`DetectionTimingPanel`），按毫秒列出
 各检测阶段的耗时及最近 60 帧的统计值。`--detect-timing=false` 可在启动时隐藏面板，
-`auto_aim_debug` 支持通过 `--target-fps` 设置面板的目标帧率（正数，默认 `100.0`）。
+`auto_aim_debug` 与 `auto_aim_debug_mpc` 均支持通过 `--target-fps` 设置面板的目标帧率（有限正数，默认 `100.0`）。
 
 | 按键 | 功能 |
 |---|---|
