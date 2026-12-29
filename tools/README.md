@@ -9,7 +9,7 @@
 | `camera_fov_planner.py` | 估算相机视场、光学分辨率和运动模糊 | `--config YAML`、`--fx`、`--fy`、`--width`、`--height`、`--distance`、`--exposure-ms`、`--speed`、`--json`、`--md-out PATH` |
 | `kinematic_sensitivity.py` | 分析软球运动对速度和延迟变化的敏感性 | `--config YAML`、`--distance`、`--height`、`--speed`、`--drag`、`--speed-delta`、`--latency-delta`、`--lateral-speed`、`--json`、`--md-out PATH` |
 | `ekf_tuning_audit.py` | 比较 EKF 参数或汇总配置 | `--q-pos`、`--r-meas`、`--fps`、`--compare-q-pos`、`--compare-r-meas`、`--markdown PATH`、`--strict`（仅限 `--markdown`）、`--json`、`--md-out PATH` |
-| `latency_budget.py` | 估算相机到舵机的延迟预算 | `--from-detect-csv FILE`、`--stages FILE`（JSON）、`--budget-ms`、`--speed`、`--omega`、`--json`、`--md-out PATH` |
+| `latency_budget.py` | 估算相机到舵机的延迟预算 | `--from-detect-csv FILE`、`--stages FILE`（JSON）、`--budget-ms`、`--strict`（超预算返回 1，默认行为）、`--speed`、`--omega`、`--json`、`--md-out PATH` |
 | `compare_detections.py` | 比对检测结果 | `--md-out PATH` 另存 UTF-8 Markdown 摘要，保留终端输出 |
 | `ir2onnx.py` | 检查 OpenVINO IR 或转换为 ONNX | `XML [OUT]`、`--bin`、`--inspect`、`--fq`、`--opset`、`--validate`、`--image`、`--report` |
 
@@ -178,4 +178,6 @@ Supply `--stages` as a path to a JSON array of objects with `name`, `p50_ms`
 and `p95_ms`. Speed is in m/s and angular rate is in degrees/s. Use
 `--md-out <PATH>` to also save the Markdown report in UTF-8, creating missing
 parent directories. Stdout still uses Markdown by default or JSON with `--json`.
-The command returns 1 if the p95 total exceeds the budget (default 35 ms) and 0 otherwise.
+`--strict` makes the default behavior explicit. After writing all requested reports,
+the command exits with status 1 if the p95 total exceeds `--budget-ms` (default 35 ms)
+and 0 otherwise.

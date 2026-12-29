@@ -147,6 +147,9 @@ def main(argv=None):
     parser.add_argument("--from-detect-csv", type=Path, metavar="PATH",
                         help="use detector CSV mean and p95 for the Inference stage")
     parser.add_argument("--budget-ms", type=float, default=35.0)
+    parser.add_argument("--strict", action="store_true",
+                        help="exit with status 1 after reporting if total p95 exceeds "
+                             "--budget-ms (already the default)")
     parser.add_argument("--speed", type=float, default=2.0, help="lateral speed in m/s")
     parser.add_argument("--omega", type=float, default=90.0, help="angular rate in deg/s")
     parser.add_argument("--json", action="store_true")
