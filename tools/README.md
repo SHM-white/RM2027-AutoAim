@@ -66,6 +66,8 @@ python3 -m unittest tools/test_validate_configs_and_protocol.py
 `tools/calibration_audit.py` checks camera intrinsics, Brown–Conrady projection
 with four or five coefficients, both SO(3) rotations and the translation vector.
 Run from the repository root with one or more complete calibration files.
+Add `--md-out <PATH>` to save a UTF-8 Markdown report while keeping text or
+JSON on stdout.
 
 ```sh
 python3 tools/calibration_audit.py configs/demo.yaml configs/mvs.yaml
@@ -127,6 +129,8 @@ steady-state gain, time constant and frames to 95% settling for a scalar
 random walk. Supply process variance per frame, measurement variance and
 frame rate. Use either comparison flag or both. Omitted comparison values
 stay at baseline. Add `--json` for JSON output in place of Markdown.
+Use `--md-out <PATH>` with scalar profiles or `--markdown` YAML summaries
+to save a UTF-8 Markdown report without changing stdout.
 
 ```sh
 python3 tools/ekf_tuning_audit.py --q-pos 0.01 --r-meas 1 --fps 50 --compare-q-pos 0.04 --compare-r-meas 0.5

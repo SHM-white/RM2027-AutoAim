@@ -122,8 +122,7 @@ def _markdown_summary(paths):
     if not files:
         raise ValueError("no YAML files found")
 
-    print("| Filename | Status | Warnings | Errors |")
-    print("|---|---|---:|---:|")
+    lines = ["| Filename | Status | Warnings | Errors |", "|---|---|---:|---:|"]
     failed = False
     for path in sorted(files):
         try:
@@ -135,9 +134,29 @@ def _markdown_summary(paths):
         except (OSError, ValueError):
             status, warnings, errors = "ERROR", 0, 1
         filename = path.name.replace("|", r"\|").replace("\n", " ")
-        print(f"| {filename} | {status} | {warnings} | {errors} |")
+        lines.append(f"| {filename} | {status} | {warnings} | {errors} |")
         failed |= errors > 0
-    return int(failed)
+    return "\n".join(lines) + "\n", int(failed)
+
+
+def _markdown_profiles(result):
+    lines = [
+        "## EKF tuning audit",
+        "",
+        "| Profile | Q | R | dt (s) | Prior P | Gain K | τ (s) | 95% (frames) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name in ("base", "target"):
+        if name in result:
+            row = result[name]
+            lines.append(f"| {name} | {row['q_pos']:.6g} | {row['r_meas']:.6g} | "
+                         f"{row['dt_s']:.6g} | {row['p_steady']:.6g} | {row['K']:.6g} | "
+                         f"{row['tau_s']:.6g} | {row['settling_frames_95']} |")
+    if "target" in result:
+        lines.append(f"\nQ ×{result['q_pos_ratio']:.6g}, R ×{result['r_meas_ratio']:.6g}, "
+                     f"ΔK {result['gain_delta']:+.6g}, Δτ {result['tau_s_delta']:+.6g} s, "
+                     f"Δ95% {result['settling_frames_95_delta']:+d} frames")
+    return "\n".join(lines) + "\n"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -150,6 +169,8 @@ def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--markdown", action="store_true",
                         help="summarize YAML files or directories (default: configs/)")
+    parser.add_argument("--md-out", type=Path, metavar="PATH",
+                        help="also write the Markdown report to PATH")
     if "--markdown" in argv:
         parser.add_argument("paths", nargs="*", type=Path, default=[Path("configs")])
     else:
@@ -162,37 +183,34 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         if args.markdown:
-            return _markdown_summary(args.paths)
-        base = dict(q_pos=args.q_pos, r_meas=args.r_meas, fps=args.fps)
-        if args.compare_q_pos is None and args.compare_r_meas is None:
-            result = {"base": _profile(base)}
+            markdown, status = _markdown_summary(args.paths)
         else:
-            target = base.copy()
-            if args.compare_q_pos is not None:
-                target["q_pos"] = args.compare_q_pos
-            if args.compare_r_meas is not None:
-                target["r_meas"] = args.compare_r_meas
-            result = compare_ekf_profiles(base, target)
-        if args.json:
+            base = dict(q_pos=args.q_pos, r_meas=args.r_meas, fps=args.fps)
+            if args.compare_q_pos is None and args.compare_r_meas is None:
+                result = {"base": _profile(base)}
+            else:
+                target = base.copy()
+                if args.compare_q_pos is not None:
+                    target["q_pos"] = args.compare_q_pos
+                if args.compare_r_meas is not None:
+                    target["r_meas"] = args.compare_r_meas
+                result = compare_ekf_profiles(base, target)
+            markdown = _markdown_profiles(result)
+            status = 0
+        if args.md_out is not None:
+            try:
+                args.md_out.parent.mkdir(parents=True, exist_ok=True)
+                args.md_out.write_text(markdown, encoding="utf-8")
+            except OSError as exc:
+                parser.error(f"cannot write --md-out {args.md_out}: {exc}")
+        if not args.markdown and args.json:
             print(json.dumps(result, indent=2, allow_nan=False))
         else:
-            print("## EKF tuning audit\n")
-            print("| Profile | Q | R | dt (s) | Prior P | Gain K | τ (s) | 95% (frames) |")
-            print("|---|---:|---:|---:|---:|---:|---:|---:|")
-            for name in ("base", "target"):
-                if name in result:
-                    row = result[name]
-                    print(f"| {name} | {row['q_pos']:.6g} | {row['r_meas']:.6g} | "
-                          f"{row['dt_s']:.6g} | {row['p_steady']:.6g} | {row['K']:.6g} | "
-                          f"{row['tau_s']:.6g} | {row['settling_frames_95']} |")
-            if "target" in result:
-                print(f"\nQ ×{result['q_pos_ratio']:.6g}, R ×{result['r_meas_ratio']:.6g}, "
-                      f"ΔK {result['gain_delta']:+.6g}, Δτ {result['tau_s_delta']:+.6g} s, "
-                      f"Δ95% {result['settling_frames_95_delta']:+d} frames")
+            print(markdown, end="")
+        return status
     except (ValueError, OverflowError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

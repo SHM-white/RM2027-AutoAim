@@ -131,22 +131,29 @@ def compare_configs(base_path, target_path):
     return _deltas(_audit(base_path), _audit(target_path))
 
 
-def _print_report(report):
+def _format_report(report, markdown=False):
+    heading = "## " if markdown else ""
+    detail = "- " if markdown else "  "
     if "error" in report:
-        print(f"FAIL {report['path']} — {report['error']}")
-        return
+        if markdown:
+            return f"## FAIL {report['path']}\n\n- {report['error']}"
+        return f"FAIL {report['path']} — {report['error']}"
     intr = report["intrinsics"]
-    print(f"{'WARN' if intr['warnings'] else 'PASS'} {report['path']}")
-    print("  " + " ".join(f"{k}={v:.8g}" for k, v in intr.items() if k != "warnings"))
+    lines = [f"{heading}{'WARN' if intr['warnings'] else 'PASS'} {report['path']}"]
+    if markdown:
+        lines.append("")
+    lines.append(detail + " ".join(f"{k}={v:.8g}" for k, v in intr.items() if k != "warnings"))
     for warning in intr["warnings"]:
-        print(f"  WARN {warning}")
+        lines.append(f"{detail}WARN {warning}")
     for key, r in report["rotations"].items():
         angles = ", ".join(f"{v:.5f}" for v in r["euler_zyx_deg"])
-        print(f"  {key} det={r['determinant']:.8g} orthogonality error={r['orthogonality_error']:.6g} "
-              f"angle={r['angle_deg']:.5f}° ZYX=({angles})°")
-    print(f"  t_camera2gimbal={report['t_camera2gimbal']}")
+        lines.append(f"{detail}{key} det={r['determinant']:.8g} "
+                     f"orthogonality error={r['orthogonality_error']:.6g} "
+                     f"angle={r['angle_deg']:.5f}° ZYX=({angles})°")
+    lines.append(f"{detail}t_camera2gimbal={report['t_camera2gimbal']}")
     if "delta" in report:
-        print("  Delta " + " ".join(f"{k}={v:.8g}" for k, v in report["delta"].items()))
+        lines.append(detail + "Delta " + " ".join(f"{k}={v:.8g}" for k, v in report["delta"].items()))
+    return "\n".join(lines)
 
 
 def main(argv=None):
@@ -154,6 +161,8 @@ def main(argv=None):
     parser.add_argument("paths", nargs="+", type=Path, metavar="YAML")
     parser.add_argument("--compare", type=Path, metavar="BASE_YAML")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--md-out", type=Path, metavar="PATH",
+                        help="also write the Markdown report to PATH")
     args = parser.parse_args(argv)
     base = None
     reports = []
@@ -169,11 +178,19 @@ def main(argv=None):
         except (OSError, ValueError, OverflowError, RecursionError) as exc:
             report = dict(path=str(path), error=str(exc))
         reports.append(report)
+    if args.md_out is not None:
+        sections = [_format_report(report, markdown=True) for report in reports]
+        markdown = "# Calibration audit\n\n" + "\n\n".join(sections) + "\n"
+        try:
+            args.md_out.parent.mkdir(parents=True, exist_ok=True)
+            args.md_out.write_text(markdown, encoding="utf-8")
+        except OSError as exc:
+            parser.error(f"cannot write --md-out {args.md_out}: {exc}")
     if args.json:
         print(json.dumps(reports, indent=2, allow_nan=False))
     else:
         for report in reports:
-            _print_report(report)
+            print(_format_report(report))
     return int(any("error" in report for report in reports))
 
 
