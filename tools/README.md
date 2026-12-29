@@ -14,6 +14,8 @@ python3 tools/latency_budget.py
 各工具的 `test_*.py` 单元测试命令见对应小节。目录中另有检测结果对比脚本
 `compare_detections.py` 和模型转换脚本 `ir2onnx.py`。
 
+运行 `compare_detections.py` 时，可加 `--md-out <PATH>` 将比对摘要另存为 UTF-8 Markdown 文件，终端输出保持不变。
+
 ## Config and UART protocol validator
 
 `tools/validate_configs_and_protocol.py` uses only the Python standard library.
