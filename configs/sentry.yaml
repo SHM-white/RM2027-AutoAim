@@ -70,6 +70,9 @@ ekf_v1_moving_max: 80.0
 ekf_v1_speed_deadband: 0.35
 ekf_v1_speed_full: 0.80
 ekf_v1_z: 0.25
+ekf_accel_lead_gain: 2.8
+ekf_accel_lead_tau_s: 0.16
+ekf_accel_lead_max_m_s2: 2.0
 ekf_v2: 144.0
 ekf_outpost_v1: 10.0
 ekf_outpost_v2: 0.1

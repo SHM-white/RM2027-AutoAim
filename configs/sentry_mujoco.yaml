@@ -26,6 +26,9 @@ ekf_v1_moving_max: 80.0
 ekf_v1_speed_deadband: 0.35
 ekf_v1_speed_full: 0.8
 ekf_v1_z: 0.25
+ekf_accel_lead_gain: 2.8
+ekf_accel_lead_tau_s: 0.16
+ekf_accel_lead_max_m_s2: 2.0
 ekf_v2: 144.0
 ekf_outpost_v1: 10.0
 ekf_outpost_v2: 0.1
@@ -71,7 +74,7 @@ yaw_kp: 0
 yaw_kd: 0
 pitch_kp: 0
 pitch_kd: 0
-default_bullet_speed: 15.0
+default_bullet_speed: 17.0
 fire_thresh: 0.012
 max_yaw_acc: 35
 Q_yaw: [9e6, 0]

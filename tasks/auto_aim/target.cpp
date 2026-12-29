@@ -74,14 +74,14 @@ Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
   ekf_.window_size = ekf_params_.nis_window;
 }
 
-void Target::predict(std::chrono::steady_clock::time_point t)
+void Target::predict(std::chrono::steady_clock::time_point t, bool apply_accel_lead)
 {
   auto dt = tools::delta_time(t, t_);
-  predict(dt);
+  predict(dt, apply_accel_lead);
   t_ = t;
 }
 
-void Target::predict(double dt)
+void Target::predict(double dt, bool apply_accel_lead)
 {
   // 状态转移矩阵
   // clang-format off
@@ -119,13 +119,15 @@ void Target::predict(double dt)
   }
 
   double v1_xy = v1;
-  if (!is_outpost && ekf_params_.v1_moving_max > ekf_params_.v1 &&
-      ekf_params_.v1_speed_full > ekf_params_.v1_speed_deadband) {
-    const double blend = std::clamp(
+  double blend = 0.0;
+  if (!is_outpost && ekf_params_.v1_speed_full > ekf_params_.v1_speed_deadband) {
+    blend = std::clamp(
       (motion_speed_ema_ - ekf_params_.v1_speed_deadband) /
         (ekf_params_.v1_speed_full - ekf_params_.v1_speed_deadband),
       0.0, 1.0);
-    v1_xy = ekf_params_.v1 + blend * (ekf_params_.v1_moving_max - ekf_params_.v1);
+    if (ekf_params_.v1_moving_max > ekf_params_.v1) {
+      v1_xy = ekf_params_.v1 + blend * (ekf_params_.v1_moving_max - ekf_params_.v1);
+    }
   }
 
   // 预测过程噪声偏差的方差
@@ -148,6 +150,17 @@ void Target::predict(double dt)
   // 防止夹角求和出现异常值
   auto f = [&](const Eigen::VectorXd & x) -> Eigen::VectorXd {
     Eigen::VectorXd x_prior = F * x;
+    if (apply_accel_lead && !is_outpost && ekf_params_.accel_lead_gain > 0.0 && blend > 0.0 &&
+        std::isfinite(dt) && std::abs(dt) <= 0.6) {
+      const double a_scale = ekf_params_.accel_lead_gain * blend;
+      const double ax = a_scale * accel_xy_ema_.x();
+      const double ay = a_scale * accel_xy_ema_.y();
+      const double half_dt2 = 0.5 * dt * dt;
+      x_prior[0] += half_dt2 * ax;
+      x_prior[1] += dt * ax;
+      x_prior[2] += half_dt2 * ay;
+      x_prior[3] += dt * ay;
+    }
     x_prior[6] = tools::limit_rad(x_prior[6]);
     return x_prior;
   };
@@ -206,6 +219,30 @@ void Target::update(const Armor & armor)
   update_count_++;
 
   update_ypda(armor, id);
+
+  const Eigen::Vector2d vel_xy(ekf_.x[1], ekf_.x[3]);
+  if (vel_xy.allFinite()) {
+    if (has_prev_vel_ && last_accel_t_ != std::chrono::steady_clock::time_point{}) {
+      const double dt_obs = tools::delta_time(t_, last_accel_t_);
+      if (!is_switch_ && dt_obs > 0.002 && dt_obs < 0.25) {
+        const Eigen::Vector2d a_raw = (vel_xy - prev_vel_xy_) / dt_obs;
+        const double max_a = std::max(0.0, ekf_params_.accel_lead_max_m_s2);
+        const Eigen::Vector2d a_clamped(
+          std::clamp(a_raw.x(), -max_a, max_a),
+          std::clamp(a_raw.y(), -max_a, max_a));
+        const double tau_a = std::max(0.02, ekf_params_.accel_lead_tau_s);
+        const double alpha_a = 1.0 - std::exp(-dt_obs / tau_a);
+        accel_xy_ema_ += alpha_a * (a_clamped - accel_xy_ema_);
+      } else if (is_switch_) {
+        accel_xy_ema_ *= 0.5;
+      } else if (dt_obs >= 0.25) {
+        accel_xy_ema_.setZero();
+      }
+    }
+    prev_vel_xy_ = vel_xy;
+    last_accel_t_ = t_;
+    has_prev_vel_ = true;
+  }
 }
 
 void Target::update_ypda(const Armor & armor, int id)

@@ -87,6 +87,12 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
     read_ekf_double(yaml, "ekf_v1_speed_deadband", ekf_params_.v1_speed_deadband);
   ekf_params_.v1_speed_full =
     read_ekf_double(yaml, "ekf_v1_speed_full", ekf_params_.v1_speed_full);
+  ekf_params_.accel_lead_gain =
+    read_ekf_double(yaml, "ekf_accel_lead_gain", ekf_params_.accel_lead_gain);
+  ekf_params_.accel_lead_tau_s =
+    read_ekf_double(yaml, "ekf_accel_lead_tau_s", ekf_params_.accel_lead_tau_s);
+  ekf_params_.accel_lead_max_m_s2 =
+    read_ekf_double(yaml, "ekf_accel_lead_max_m_s2", ekf_params_.accel_lead_max_m_s2);
   ekf_params_.v2 = read_ekf_double(yaml, "ekf_v2", ekf_params_.v2);
   ekf_params_.outpost_v1 = read_ekf_double(yaml, "ekf_outpost_v1", ekf_params_.outpost_v1);
   ekf_params_.outpost_v2 = read_ekf_double(yaml, "ekf_outpost_v2", ekf_params_.outpost_v2);
@@ -357,7 +363,7 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
 
 bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
 {
-  target_.predict(t);
+  target_.predict(t, false);
 
   int found_count = 0;
   double min_x = 1e10;  // 画面最左侧
