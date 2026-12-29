@@ -113,3 +113,20 @@ python3 -m unittest tools/test_ekf_tuning_audit.py
 For diagonal Q or R, `analyze_covariance_diag(values, name)` checks positive
 finite entries and warns when the condition number exceeds 1e6. The scalar
 gain calculation assumes independent position updates and omits velocity coupling.
+
+## Camera-to-servo latency budget
+
+`tools/latency_budget.py` sums stage p50 and p95 timings and reports each
+stage's share of the p95 total, the dominant stage, lateral lead error and
+angular lag. The default timings are illustrative. Summing stage percentiles
+gives a budget estimate, not a measured end-to-end percentile.
+
+```sh
+python3 tools/latency_budget.py
+python3 tools/latency_budget.py --stages stages.json --budget-ms 35 --speed 2 --omega 90 --json
+python3 -m unittest tools/test_latency_budget.py
+```
+
+Supply `--stages` as a path to a JSON array of objects with `name`, `p50_ms`
+and `p95_ms`. Speed is in m/s and angular rate is in degrees/s. The command
+returns 1 if the p95 total exceeds the budget (default 35 ms) and 0 otherwise.

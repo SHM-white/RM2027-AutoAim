@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Estimate a camera-to-servo latency budget from per-stage percentiles."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+
+def default_pipeline_stages():
+    """Return illustrative timings in milliseconds."""
+    return [
+        {"name": "Exposure midpoint", "p50_ms": 1, "p95_ms": 2},
+        {"name": "Sensor readout", "p50_ms": 3, "p95_ms": 4},
+        {"name": "USB/CSI transport", "p50_ms": 2, "p95_ms": 3},
+        {"name": "Inference", "p50_ms": 8, "p95_ms": 12},
+        {"name": "EKF update", "p50_ms": 0.5, "p95_ms": 1},
+        {"name": "UART link", "p50_ms": 1, "p95_ms": 2},
+        {"name": "Servo response", "p50_ms": 6, "p95_ms": 10},
+    ]
+
+
+def _nonnegative(value, label):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{label} must be a finite non-negative number")
+    return value
+
+
+def compute_latency_budget(stages, *, budget_ms=35.0, lateral_speed_mps=2.0,
+                           angular_rate_deg_s=90.0):
+    """Sum stage percentiles and attribute the p95 total to each stage."""
+    _nonnegative(budget_ms, "budget_ms")
+    _nonnegative(lateral_speed_mps, "lateral_speed_mps")
+    _nonnegative(angular_rate_deg_s, "angular_rate_deg_s")
+    rows = []
+    for i, stage in enumerate(stages):
+        name = stage.get("name") if isinstance(stage, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"stage {i} needs a non-empty name")
+        p50 = _nonnegative(stage.get("p50_ms"), f"{name} p50_ms")
+        p95 = _nonnegative(stage.get("p95_ms"), f"{name} p95_ms")
+        if p95 < p50:
+            raise ValueError(f"{name} p95_ms must be at least p50_ms")
+        rows.append({"name": name, "p50_ms": p50, "p95_ms": p95})
+    if not rows:
+        raise ValueError("at least one stage is required")
+
+    total50 = math.fsum(row["p50_ms"] for row in rows)
+    total95 = math.fsum(row["p95_ms"] for row in rows)
+    for row in rows:
+        row["share_pct"] = row["p95_ms"] / total95 * 100 if total95 else 0.0
+    return {
+        "stages": rows,
+        "total_p50_ms": total50,
+        "total_p95_ms": total95,
+        "budget_ms": budget_ms,
+        "over_budget": total95 > budget_ms,
+        "dominant_stage": max(rows, key=lambda row: row["p95_ms"])["name"],
+        "lateral_lead_error_m": lateral_speed_mps * (total95 - total50) * 1e-3,
+        "angular_lag_deg": angular_rate_deg_s * total95 * 1e-3,
+    }
+
+
+def _print_markdown(result):
+    print("| Stage | p50 (ms) | p95 (ms) | p95 share |")
+    print("| :--- | ---: | ---: | ---: |")
+    for row in result["stages"]:
+        name = " ".join(row["name"].splitlines()).replace("|", r"\|")
+        print(f"| {name} | {row['p50_ms']:g} | {row['p95_ms']:g} | "
+              f"{row['share_pct']:.2f}% |")
+    print(f"| **Total** | {result['total_p50_ms']:g} | {result['total_p95_ms']:g} | |")
+    status = "Over" if result["over_budget"] else "Within"
+    print(f"\n**{status} budget** ({result['budget_ms']:g} ms). "
+          f"Dominant stage is {result['dominant_stage']}.")
+    print(f"\nLateral lead error is {result['lateral_lead_error_m']:g} m. "
+          f"Angular lag is {result['angular_lag_deg']:g}°.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stages", type=Path, metavar="JSON_PATH")
+    parser.add_argument("--budget-ms", type=float, default=35.0)
+    parser.add_argument("--speed", type=float, default=2.0, help="lateral speed in m/s")
+    parser.add_argument("--omega", type=float, default=90.0, help="angular rate in deg/s")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        stages = (json.loads(args.stages.read_text(encoding="utf-8"))
+                  if args.stages else default_pipeline_stages())
+        if not isinstance(stages, list):
+            raise ValueError("--stages requires a JSON array")
+        result = compute_latency_budget(stages, budget_ms=args.budget_ms,
+                                        lateral_speed_mps=args.speed,
+                                        angular_rate_deg_s=args.omega)
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.error(str(exc))
+    if args.json:
+        print(json.dumps(result, indent=2, allow_nan=False))
+    else:
+        _print_markdown(result)
+    return int(result["over_budget"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
