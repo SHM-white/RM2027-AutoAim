@@ -154,5 +154,7 @@ python3 -m unittest tools/test_latency_budget.py
 ```
 
 Supply `--stages` as a path to a JSON array of objects with `name`, `p50_ms`
-and `p95_ms`. Speed is in m/s and angular rate is in degrees/s. The command
-returns 1 if the p95 total exceeds the budget (default 35 ms) and 0 otherwise.
+and `p95_ms`. Speed is in m/s and angular rate is in degrees/s. Use
+`--md-out <PATH>` to also save the Markdown report in UTF-8, creating missing
+parent directories. Stdout still uses Markdown by default or JSON with `--json`.
+The command returns 1 if the p95 total exceeds the budget (default 35 ms) and 0 otherwise.

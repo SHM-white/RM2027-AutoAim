@@ -115,29 +115,30 @@ def compute_latency_budget(stages, *, budget_ms=35.0, lateral_speed_mps=2.0,
     return result
 
 
-def _print_markdown(result):
+def _print_markdown(result, stream=None):
     if "detector" in result:
         detector = result["detector"]
         print(f"**Detector timings** ({detector['frame_count']} frames). "
-              "The budget uses mean total_ms in the detector's p50 slot.\n")
-        print("| Timing | Mean (ms) | p95 (ms) |")
-        print("| :--- | ---: | ---: |")
+              "The budget uses mean total_ms in the detector's p50 slot.\n", file=stream)
+        print("| Timing | Mean (ms) | p95 (ms) |", file=stream)
+        print("| :--- | ---: | ---: |", file=stream)
         for key in DETECT_COLUMNS:
             stats = detector[key]
-            print(f"| {key} | {stats['mean']:g} | {stats['p95']:g} |")
-        print()
-    print("| Stage | p50 (ms) | p95 (ms) | p95 share |")
-    print("| :--- | ---: | ---: | ---: |")
+            print(f"| {key} | {stats['mean']:g} | {stats['p95']:g} |", file=stream)
+        print(file=stream)
+    print("| Stage | p50 (ms) | p95 (ms) | p95 share |", file=stream)
+    print("| :--- | ---: | ---: | ---: |", file=stream)
     for row in result["stages"]:
         name = " ".join(row["name"].splitlines()).replace("|", r"\|")
         print(f"| {name} | {row['p50_ms']:g} | {row['p95_ms']:g} | "
-              f"{row['share_pct']:.2f}% |")
-    print(f"| **Total** | {result['total_p50_ms']:g} | {result['total_p95_ms']:g} | |")
+              f"{row['share_pct']:.2f}% |", file=stream)
+    print(f"| **Total** | {result['total_p50_ms']:g} | {result['total_p95_ms']:g} | |",
+          file=stream)
     status = "Over" if result["over_budget"] else "Within"
     print(f"\n**{status} budget** ({result['budget_ms']:g} ms). "
-          f"Dominant stage is {result['dominant_stage']}.")
+          f"Dominant stage is {result['dominant_stage']}.", file=stream)
     print(f"\nLateral lead error is {result['lateral_lead_error_m']:g} m. "
-          f"Angular lag is {result['angular_lag_deg']:g}°.")
+          f"Angular lag is {result['angular_lag_deg']:g}°.", file=stream)
 
 
 def main(argv=None):
@@ -149,6 +150,8 @@ def main(argv=None):
     parser.add_argument("--speed", type=float, default=2.0, help="lateral speed in m/s")
     parser.add_argument("--omega", type=float, default=90.0, help="angular rate in deg/s")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--md-out", type=Path, metavar="PATH",
+                        help="also write the Markdown report to PATH")
     args = parser.parse_args(argv)
     try:
         stages = (json.loads(args.stages.read_text(encoding="utf-8"))
@@ -160,6 +163,10 @@ def main(argv=None):
                                         lateral_speed_mps=args.speed,
                                         angular_rate_deg_s=args.omega,
                                         detector=detector)
+        if args.md_out is not None:
+            args.md_out.parent.mkdir(parents=True, exist_ok=True)
+            with args.md_out.open("w", encoding="utf-8") as stream:
+                _print_markdown(result, stream)
     except csv.Error as exc:
         parser.error(f"{args.from_detect_csv}: malformed CSV: {exc}")
     except (OSError, ValueError, OverflowError) as exc:
