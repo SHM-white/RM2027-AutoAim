@@ -22,6 +22,7 @@
 #include "tools/plotter.hpp"
 #include "tools/recorder.hpp"
 #include "tools/thread_safe_queue.hpp"
+#include "tools/yaml.hpp"
 
 const std::string keys =
   "{help h usage ? | | 输出命令行参数说明}"
@@ -37,6 +38,16 @@ int main(int argc, char * argv[])
     cli.printMessage();
     return 0;
   }
+
+  const auto yaml = tools::load(config_path);
+  const auto config_value = [&](const char * key) { return yaml[key].as<double>(-1.0); };
+  tools::logger()->info(
+    "[StandardMPC] config_path={} enemy_color={} ekf_v1={} ekf_v1_moving_max={} "
+    "ekf_v1_z={} ekf_accel_lead_gain={} default_bullet_speed={} score_threshold={}",
+    config_path, yaml["enemy_color"].as<std::string>("unknown"),
+    config_value("ekf_v1"), config_value("ekf_v1_moving_max"), config_value("ekf_v1_z"),
+    config_value("ekf_accel_lead_gain"), config_value("default_bullet_speed"),
+    config_value("score_threshold"));
 
   tools::Exiter exiter;
   tools::Plotter plotter;
