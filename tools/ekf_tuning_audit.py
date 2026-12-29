@@ -106,7 +106,7 @@ def _audit_config(config):
     return status, warnings, errors
 
 
-def _markdown_summary(paths):
+def _markdown_summary(paths, *, strict=False):
     if __package__:
         from .validate_configs_and_protocol import parse_yaml_with_duplicates
     else:
@@ -135,7 +135,7 @@ def _markdown_summary(paths):
             status, warnings, errors = "ERROR", 0, 1
         filename = path.name.replace("|", r"\|").replace("\n", " ")
         lines.append(f"| {filename} | {status} | {warnings} | {errors} |")
-        failed |= errors > 0
+        failed |= errors > 0 or (strict and (status != "OK" or warnings > 0))
     return "\n".join(lines) + "\n", int(failed)
 
 
@@ -172,6 +172,8 @@ def main(argv=None):
     parser.add_argument("--md-out", type=Path, metavar="PATH",
                         help="also write the Markdown report to PATH")
     if "--markdown" in argv:
+        parser.add_argument("--strict", action="store_true",
+                            help="exit 1 on any warning or non-OK row")
         parser.add_argument("paths", nargs="*", type=Path, default=[Path("configs")])
     else:
         parser.add_argument("--q-pos", type=float, required=True)
@@ -183,7 +185,7 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         if args.markdown:
-            markdown, status = _markdown_summary(args.paths)
+            markdown, status = _markdown_summary(args.paths, strict=args.strict)
         else:
             base = dict(q_pos=args.q_pos, r_meas=args.r_meas, fps=args.fps)
             if args.compare_q_pos is None and args.compare_r_meas is None:
