@@ -105,6 +105,7 @@ Run from the repository root. Add `--json` for machine-readable output.
 
 ```sh
 python3 tools/kinematic_sensitivity.py --distance 4 --height 0.5 --speed 8 --drag 0.2
+python3 tools/kinematic_sensitivity.py --distance 4 --config configs/sentry.yaml
 python3 -m unittest tools/test_kinematic_sensitivity.py
 ```
 

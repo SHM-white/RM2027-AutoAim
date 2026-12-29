@@ -4,6 +4,7 @@
 import argparse
 import json
 import math
+from pathlib import Path
 
 
 G = 9.80665
@@ -129,12 +130,15 @@ def _markdown(result):
     def fmt(value):
         return "unreachable" if value is None else f"{value:+.6f}"
 
-    rows = [
-        f"Elevation {result['elevation_deg']:.4f}° | Flight time {result['flight_time_ms']:.3f} ms",
+    rows = [f"Elevation {result['elevation_deg']:.4f}° | Flight time {result['flight_time_ms']:.3f} ms"]
+    for key in ("pitch_offset", "yaw_offset"):
+        if key in result:
+            rows.append(f"{key} = {result[key]}")
+    rows.extend([
         "",
         "| Offset (m) | −Δ | +Δ |",
         "|---|---:|---:|",
-    ]
+    ])
     for key, label in (("speed_height_offset_m", "Speed → height"),
                        ("drag_height_offset_m", "Drag → height"),
                        ("latency_lead_offset_m", "Latency → lateral lead")):
@@ -144,17 +148,64 @@ def _markdown(result):
     return "\n".join(rows)
 
 
+def _config_defaults(path):
+    if not path.is_file():
+        raise ValueError("expected an existing YAML file")
+    if __package__:
+        from .validate_configs_and_protocol import parse_yaml_with_duplicates
+    else:
+        from validate_configs_and_protocol import parse_yaml_with_duplicates
+
+    config, duplicates = parse_yaml_with_duplicates(Path(path).read_text(encoding="utf-8"))
+    if duplicates:
+        raise ValueError(f"duplicate YAML keys: {duplicates}")
+    if not isinstance(config, dict):
+        raise ValueError("expected a YAML mapping")
+
+    defaults = {}
+    for key in ("default_bullet_speed", "pitch_offset", "yaw_offset"):
+        if key in config:
+            value = config[key]
+            if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+                raise ValueError(f"{key} must be a finite number")
+            defaults[key] = float(value)
+    return defaults
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, metavar="PATH", help="YAML speed and offset defaults")
     parser.add_argument("--distance", type=float, required=True, help="horizontal distance (m)")
     parser.add_argument("--height", type=float, default=0.0, help="panel height above launch (m)")
-    parser.add_argument("--speed", type=float, required=True, help="launch speed (m/s)")
+    parser.add_argument("--speed", type=float, help="launch speed (m/s), overrides default_bullet_speed")
+    parser.add_argument("--pitch-offset", type=float, help="reported pitch offset in config units")
+    parser.add_argument("--yaw-offset", type=float, help="reported yaw offset in config units")
     parser.add_argument("--drag", type=float, default=0.0, help="linear drag (1/s)")
     parser.add_argument("--speed-delta", type=float, default=0.5, help="speed change (m/s)")
     parser.add_argument("--latency-delta", type=float, default=10.0, help="timing change (ms)")
     parser.add_argument("--lateral-speed", type=float, default=1.0, help="lateral speed (m/s)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.config is not None:
+        try:
+            defaults = _config_defaults(args.config)
+        except Exception as error:
+            parser.error(f"--config {args.config}: {error}")
+        if args.speed is None:
+            args.speed = defaults.get("default_bullet_speed")
+        if args.pitch_offset is None:
+            args.pitch_offset = defaults.get("pitch_offset")
+        if args.yaw_offset is None:
+            args.yaw_offset = defaults.get("yaw_offset")
+    if args.speed is None:
+        parser.error("--speed is required unless --config provides default_bullet_speed")
+    offsets = {}
+    for key in ("pitch_offset", "yaw_offset"):
+        value = getattr(args, key)
+        if value is not None:
+            if not math.isfinite(value):
+                parser.error(f"--{key.replace('_', '-')} must be finite")
+            offsets[key] = value
     try:
         result = sensitivity_sweep(
             args.distance, args.height, args.speed, drag_coeff=args.drag,
@@ -163,6 +214,7 @@ def main(argv=None):
         )
     except ValueError as error:
         parser.error(str(error))
+    result.update(offsets)
     print(json.dumps(result, indent=2, allow_nan=False) if args.json else _markdown(result))
 
 
