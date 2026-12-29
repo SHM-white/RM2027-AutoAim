@@ -62,6 +62,23 @@ distance in the input units. An aspect ratio more than 2% from 1 or `|k1| > 1`
 produces a warning. Warnings alone return 0. Missing or invalid calibration
 data and read errors return 1.
 
+## Camera FOV and optical resolution
+
+`tools/camera_fov_planner.py` reads focal lengths in pixels from the YAML
+`camera_matrix` or accepts `--fx` and `--fy`. Use the image dimensions for
+that calibration (default 1440 × 1080). The centered pinhole model estimates
+horizontal, vertical and diagonal FOV, millimetres per pixel, the projected
+size of a front-facing 135 × 125 mm LED panel and horizontal motion blur.
+It flags panel heights below 12 px and blur above 3 px.
+
+```sh
+python3 tools/camera_fov_planner.py --config configs/demo.yaml --distance 4 --exposure-ms 5 --speed 2
+python3 tools/camera_fov_planner.py --fx 1000 --fy 1000 --width 1440 --height 1080 --json
+python3 -m unittest tools/test_camera_fov_planner.py
+```
+
+Distance is in metres and relative speed is in metres per second.
+
 ## Soft-sphere kinematic sensitivity
 
 `tools/kinematic_sensitivity.py` uses the Python standard library to sample
