@@ -73,5 +73,6 @@ cmake --build --preset default --target calibrate_camera
 ## 标定后离线验证
 将标定结果写入配置后，在项目根目录运行以下命令。更多用法（含 `ekf_tuning_audit.py --strict`）见[工具说明](../tools/README.md)。
 
+- 标定时可用 `calibrate_camera --summary-json` 和 `calibrate_handeye --summary-json` 分别导出相机和手眼标定摘要，供离线核对。
 - 严格检查标定配置 `python3 tools/calibration_audit.py configs/ --strict --md-out calibration_report.md`
 - 查看 4 米处的视场范围 `python3 tools/camera_fov_planner.py --distance 4 --config configs/sentry.yaml --md-out fov_report.md`

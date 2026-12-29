@@ -7,7 +7,7 @@
 | `validate_configs_and_protocol.py` | 检查配置、比较配置或校验串口协议 | `configs PATH [PATH ...] [--strict] [--check-assets]`、`diff BASE_YAML TARGET_YAML`、`protocol [--header FILE] [--crc-source FILE]` 均支持 `--json`、`--md-out PATH`。单独运行 `--self-test` 可自检 |
 | `calibration_audit.py` | 检查相机标定并与基准比较 | `YAML [YAML ...]`、`--compare BASE_YAML`、`--json`、`--md-out PATH`、`--strict`（有警告时也以状态码 1 退出） |
 | `camera_fov_planner.py` | 估算相机视场、光学分辨率和运动模糊 | `--config YAML`、`--fx`、`--fy`、`--width`、`--height`、`--distance`、`--exposure-ms`、`--speed`、`--json`、`--md-out PATH` |
-| `kinematic_sensitivity.py` | 分析软球运动对速度和延迟变化的敏感性 | `--config YAML`、`--distance`、`--height`、`--speed`、`--drag`、`--speed-delta`、`--latency-delta`、`--lateral-speed`、`--json`、`--md-out PATH` |
+| `kinematic_sensitivity.py` | 分析软球运动对速度和延迟变化的敏感性 | `--config YAML`、`--distance`、`--height`、`--speed`、`--drag`、`--speed-delta`、`--latency-delta`、`--lateral-speed`、`--strict`、`--max-drop-delta-mm FLOAT`、`--max-lateral-error-mm FLOAT`、`--json`、`--md-out PATH` |
 | `ekf_tuning_audit.py` | 比较 EKF 参数或汇总配置 | `--q-pos`、`--r-meas`、`--fps`、`--compare-q-pos`、`--compare-r-meas`、`--markdown PATH`、`--strict`（仅限 `--markdown`）、`--json`、`--md-out PATH` |
 | `latency_budget.py` | 估算相机到舵机的延迟预算 | `--from-detect-csv FILE`、`--stages FILE`（JSON）、`--budget-ms`、`--strict`（超预算返回 1，默认行为）、`--speed`、`--omega`、`--json`、`--md-out PATH` |
 | `compare_detections.py` | 比对检测结果 | `--md-out PATH` 另存 UTF-8 Markdown 摘要，保留终端输出 |
@@ -132,6 +132,12 @@ drag values 0 and 2k. Lateral lead changes use ±10 ms of timing uncertainty
 at 1 m/s. Override these defaults with `--speed-delta`, `--latency-delta`
 and `--lateral-speed`. JSON reports `"reachable": false` for an unreachable
 baseline and `null` for a perturbation that cannot reach the panel distance.
+
+Use `--strict` with `--max-drop-delta-mm FLOAT` for height changes from speed
+or drag, `--max-lateral-error-mm FLOAT` for lateral changes from latency, or both.
+Limits must be finite and nonnegative. After printing and saving any requested
+reports, the tool exits with status 1 if any absolute change in millimetres
+exceeds its limit. Equal values pass and unreachable results are skipped.
 
 ## EKF tuning audit
 

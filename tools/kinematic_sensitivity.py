@@ -172,6 +172,13 @@ def _config_defaults(path):
     return defaults
 
 
+def _nonnegative_mm(value):
+    limit = float(value)
+    if not math.isfinite(limit) or limit < 0:
+        raise argparse.ArgumentTypeError("expected a finite, nonnegative limit in mm")
+    return limit
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, metavar="PATH", help="YAML speed and offset defaults")
@@ -184,6 +191,12 @@ def main(argv=None):
     parser.add_argument("--speed-delta", type=float, default=0.5, help="speed change (m/s)")
     parser.add_argument("--latency-delta", type=float, default=10.0, help="timing change (ms)")
     parser.add_argument("--lateral-speed", type=float, default=1.0, help="lateral speed (m/s)")
+    parser.add_argument("--strict", action="store_true",
+                        help="exit 1 after reporting if any specified limit is exceeded")
+    parser.add_argument("--max-drop-delta-mm", type=_nonnegative_mm, metavar="FLOAT",
+                        help="maximum absolute height change from speed or drag (mm)")
+    parser.add_argument("--max-lateral-error-mm", type=_nonnegative_mm, metavar="FLOAT",
+                        help="maximum absolute lateral change from latency (mm)")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--md-out", type=Path, metavar="PATH", help="also save the Markdown report to PATH")
     args = parser.parse_args(argv)
@@ -224,7 +237,16 @@ def main(argv=None):
         except OSError as error:
             parser.error(f"--md-out {args.md_out}: {error}")
     print(json.dumps(result, indent=2, allow_nan=False) if args.json else report)
+    if args.strict:
+        for key, limit_mm in (("speed_height_offset_m", args.max_drop_delta_mm),
+                              ("drag_height_offset_m", args.max_drop_delta_mm),
+                              ("latency_lead_offset_m", args.max_lateral_error_mm)):
+            if limit_mm is None or key not in result:
+                continue
+            if any(abs(value) * 1000 > limit_mm for value in result[key].values() if value is not None):
+                return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
