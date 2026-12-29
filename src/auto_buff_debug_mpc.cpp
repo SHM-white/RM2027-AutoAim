@@ -23,6 +23,7 @@
 #include "tools/plotter.hpp"
 #include "tools/recorder.hpp"
 #include "tools/trajectory.hpp"
+#include "tools/yaml.hpp"
 
 // 定义命令行参数
 const std::string keys =
@@ -117,6 +118,15 @@ int main(int argc, char * argv[])
     cli.printErrors();
     return 1;
   }
+
+  const auto yaml = tools::load(config_path);
+  const auto config_value = [&](const char * key) { return yaml[key].as<double>(-1.0); };
+  tools::logger()->info(
+    "[AutoBuffDebugMPC] config_path={} enemy_color={} default_bullet_speed={} "
+    "fire_thresh={} max_yaw_acc={} score_threshold={}",
+    config_path, yaml["enemy_color"].as<std::string>("unknown"),
+    config_value("default_bullet_speed"), config_value("fire_thresh"),
+    config_value("max_yaw_acc"), config_value("score_threshold"));
 
   // 初始化绘图器、录制器、退出器
   std::optional<tools::Plotter> plotter;
