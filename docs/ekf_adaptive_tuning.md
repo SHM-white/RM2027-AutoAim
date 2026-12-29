@@ -52,6 +52,25 @@
 
 **弹速鲁棒性**　在 `static`、`spin@3` 和 `strafe` 三种工况下分别采用 13.0、15.0 和 17.0 m/s 三档弹速，汇总得到 `mean_plate_rate = 0.763`、`min_plate_rate = 0.411`、`mean_miss_cm = 6.39 cm`、`max_by_trq_rms = 1.50 N·m`。
 
+### Window #5 遥测与诊断工具
+
+- `sentry.cpp` 启动时用一行日志汇总配置，包含 `config_path`、`enemy_color`、`use_mpc_planner`、`ekf_v1`、`ekf_v1_moving_max`、`ekf_v1_z`、`ekf_accel_lead_gain`、`default_bullet_speed` 和 `score_threshold`。
+- `auto_aim_debug_mpc` 在 OmniScope 中新增 `tracker_state`、`target_speed_ema`、`target_v1_xy`、`target_ax_ema` 和 `target_ay_ema`，可对照跟踪状态、速度包络、水平加速度方差和两轴加速度估计。
+- `auto_aim_debug_mpc` 退出时打印 `跟踪统计：...`。指定 `--summary-json <path>` 可导出 `frames`、`empty_detect_frames`、`empty_detect_rate`、`tracking_frames`、`temp_lost_entries`、`temp_lost_recoveries`、`full_lost_entries` 和 `exit_reason`。
+
+### 极端横向加速度边界（幅频扫描）
+
+正弦横移的峰值加速度为 `a_peak = amp × (2π × hz)²`。表中各项指标按 Native / Hybrid MIT 的顺序列出。
+
+| `amp`（m） | `hz`（Hz） | `a_peak`（m/s²，约） | `plate_rate` | `mean_miss_cm`（cm） | `center_err_px`（px） |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.45 | 0.25 | 1.11 | 62.0% / 57.6% | 8.95 / 9.45 | — |
+| 0.80 | 0.40 | 5.05 | 13.9% / 13.7% | 12.09 / 10.45 | 285.6 / 291.1 |
+
+`ekf_accel_lead_max_m_s2 = 2.0` 将前馈使用的加速度估计限制在 2.0 m/s² 以内。第一组的理论峰值低于上限，第二组的峰值则明显超限。限幅会牺牲部分峰值补偿，同时限制前馈增益对速度差分噪声的放大。
+
+**静止工况诊断**　`static` 全程的 `empty_detect` 占比为 50.8%，统计范围包括初始 SAFE 标定帧和以 14 Hz 发射的模拟弹丸穿过视线的时段。发射前的锁定窗口（`09.888–10.404`）内空检测为 0 帧。
+
 ## 实机时延标定
 
 先实测相机曝光与图像传输的总时延，核对固件 `vision_capture_latency_s` 已补偿的部分，再按剩余时延调整 `low_speed_delay_time` 和 `high_speed_delay_time`，避免重复补偿。
