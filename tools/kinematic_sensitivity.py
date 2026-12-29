@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Offline elevation and timing sensitivity for a soft competition sphere."""
+
+import argparse
+import json
+import math
+
+
+G = 9.80665
+
+
+def _validate(speed, drag, *values):
+    if not all(math.isfinite(v) for v in (speed, drag, *values)):
+        raise ValueError("all inputs must be finite")
+    if speed <= 0 or drag < 0:
+        raise ValueError("speed must be positive and drag nonnegative")
+
+
+def simulate_sphere(speed_mps, elevation_rad, *, drag_coeff=0.0, max_time_s=3.0, dt=0.001):
+    """Return RK4 samples from launch through max_time_s, including both endpoints."""
+    _validate(speed_mps, drag_coeff, elevation_rad, max_time_s, dt)
+    if dt <= 0 or max_time_s < 0:
+        raise ValueError("dt must be positive and max_time_s nonnegative")
+
+    def derivative(state):
+        _, _, vx, vz = state
+        return vx, vz, -drag_coeff * vx, -G - drag_coeff * vz
+
+    def advance(state, slope, step):
+        return tuple(y + step * dy for y, dy in zip(state, slope))
+
+    state = (0.0, 0.0, speed_mps * math.cos(elevation_rad), speed_mps * math.sin(elevation_rad))
+    times, xs, zs = [0.0], [0.0], [0.0]
+    while times[-1] < max_time_s:
+        t = min(len(times) * dt, max_time_s)
+        h = t - times[-1]
+        k1 = derivative(state)
+        k2 = derivative(advance(state, k1, h / 2))
+        k3 = derivative(advance(state, k2, h / 2))
+        k4 = derivative(advance(state, k3, h))
+        state = tuple(y + h * (a + 2*b + 2*c + d) / 6
+                      for y, a, b, c, d in zip(state, k1, k2, k3, k4))
+        times.append(t)
+        xs.append(state[0])
+        zs.append(state[1])
+    return times, xs, zs
+
+
+def _crossing(distance, angle, speed, drag):
+    """Exact (height, time) at a fixed x, independent of the RK4 sample grid."""
+    free_time = distance / (speed * math.cos(angle))
+    q = drag * free_time
+    if q >= 1:
+        return None  # Horizontal motion approaches v_x / drag asymptotically.
+    time = -math.log1p(-q) / drag if drag else free_time
+    # Evaluate (-log(1-q) - q) / q² without cancellation near zero.
+    if q < 1e-3:
+        factor = 0.5 + q * (1/3 + q * (1/4 + q * (1/5 + q/6)))
+    else:
+        factor = (-math.log1p(-q) - q) / (q * q)
+    return distance * math.tan(angle) - G * free_time**2 * factor, time
+
+
+def elevation_for_range_height(distance_m, delta_z_m, speed_mps, *, drag_coeff=0.0):
+    """Bisect the increasing branch of height versus angle, in radians."""
+    _validate(speed_mps, drag_coeff, distance_m, delta_z_m)
+    if distance_m <= 0:
+        raise ValueError("distance must be positive")
+    a = drag_coeff * distance_m / speed_mps
+    if a >= 1:
+        return None
+    b = G * distance_m / speed_mps**2
+    # At maximum height for this distance, cos(theta) - b*sin(theta) = a.
+    low = -math.acos(a)
+    high = math.acos(a / math.hypot(1, b)) - math.atan(b)
+    peak = _crossing(distance_m, high, speed_mps, drag_coeff)
+    if peak is None or peak[0] < delta_z_m - 1e-12:
+        return None
+    if abs(peak[0] - delta_z_m) <= 1e-12:
+        return high
+    for _ in range(60):
+        mid = (low + high) / 2
+        point = _crossing(distance_m, mid, speed_mps, drag_coeff)
+        if point is None or point[0] < delta_z_m:
+            low = mid
+        else:
+            high = mid
+    return high
+
+
+def sensitivity_sweep(distance_m, delta_z_m, speed_mps, *, drag_coeff=0.0,
+                      speed_delta_mps=0.5, latency_delta_ms=10.0, lateral_speed_mps=1.0):
+    """Return signed offsets at fixed elevation. A missing crossing gives None."""
+    _validate(speed_mps, drag_coeff, speed_delta_mps, latency_delta_ms, lateral_speed_mps)
+    if not 0 <= speed_delta_mps < speed_mps or latency_delta_ms < 0:
+        raise ValueError("deltas must be nonnegative and speed delta smaller than speed")
+    angle = elevation_for_range_height(distance_m, delta_z_m, speed_mps, drag_coeff=drag_coeff)
+    if angle is None:
+        return {"reachable": False}
+    height, time = _crossing(distance_m, angle, speed_mps, drag_coeff)
+
+    def offset(speed, drag):
+        point = _crossing(distance_m, angle, speed, drag)
+        return None if point is None else point[0] - height
+
+    lead = lateral_speed_mps * latency_delta_ms / 1000
+    result = {
+        "reachable": True,
+        "elevation_deg": math.degrees(angle),
+        "flight_time_ms": time * 1000,
+        "speed_height_offset_m": {
+            "minus": offset(speed_mps - speed_delta_mps, drag_coeff),
+            "plus": offset(speed_mps + speed_delta_mps, drag_coeff),
+        },
+        "latency_lead_offset_m": {"minus": -lead, "plus": lead},
+    }
+    if drag_coeff:
+        result["drag_height_offset_m"] = {
+            "minus": offset(speed_mps, 0.0),
+            "plus": offset(speed_mps, 2 * drag_coeff),
+        }
+    return result
+
+
+def _markdown(result):
+    if not result["reachable"]:
+        return "Panel coordinates are unreachable."
+
+    def fmt(value):
+        return "unreachable" if value is None else f"{value:+.6f}"
+
+    rows = [
+        f"Elevation {result['elevation_deg']:.4f}° | Flight time {result['flight_time_ms']:.3f} ms",
+        "",
+        "| Offset (m) | −Δ | +Δ |",
+        "|---|---:|---:|",
+    ]
+    for key, label in (("speed_height_offset_m", "Speed → height"),
+                       ("drag_height_offset_m", "Drag → height"),
+                       ("latency_lead_offset_m", "Latency → lateral lead")):
+        if key in result:
+            pair = result[key]
+            rows.append(f"| {label} | {fmt(pair['minus'])} | {fmt(pair['plus'])} |")
+    return "\n".join(rows)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--distance", type=float, required=True, help="horizontal distance (m)")
+    parser.add_argument("--height", type=float, default=0.0, help="panel height above launch (m)")
+    parser.add_argument("--speed", type=float, required=True, help="launch speed (m/s)")
+    parser.add_argument("--drag", type=float, default=0.0, help="linear drag (1/s)")
+    parser.add_argument("--speed-delta", type=float, default=0.5, help="speed change (m/s)")
+    parser.add_argument("--latency-delta", type=float, default=10.0, help="timing change (ms)")
+    parser.add_argument("--lateral-speed", type=float, default=1.0, help="lateral speed (m/s)")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        result = sensitivity_sweep(
+            args.distance, args.height, args.speed, drag_coeff=args.drag,
+            speed_delta_mps=args.speed_delta, latency_delta_ms=args.latency_delta,
+            lateral_speed_mps=args.lateral_speed,
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    print(json.dumps(result, indent=2, allow_nan=False) if args.json else _markdown(result))
+
+
+if __name__ == "__main__":
+    main()

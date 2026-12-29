@@ -61,3 +61,21 @@ python3 -m unittest tools/test_calibration_audit.py
 distance in the input units. An aspect ratio more than 2% from 1 or `|k1| > 1`
 produces a warning. Warnings alone return 0. Missing or invalid calibration
 data and read errors return 1.
+
+## Soft-sphere kinematic sensitivity
+
+`tools/kinematic_sensitivity.py` uses the Python standard library to sample
+trajectories with RK4 (1 ms steps) and solve for the lower arc to an LED panel.
+Run from the repository root. Add `--json` for machine-readable output.
+
+```sh
+python3 tools/kinematic_sensitivity.py --distance 4 --height 0.5 --speed 8 --drag 0.2
+python3 -m unittest tools/test_kinematic_sensitivity.py
+```
+
+Distance and relative height are in metres. At fixed elevation, the table
+shows height changes for speed ±0.5 m/s and, for positive drag k (1/s),
+drag values 0 and 2k. Lateral lead changes use ±10 ms of timing uncertainty
+at 1 m/s. Override these defaults with `--speed-delta`, `--latency-delta`
+and `--lateral-speed`. JSON reports `"reachable": false` for an unreachable
+baseline and `null` for a perturbation that cannot reach the panel distance.
