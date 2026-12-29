@@ -91,6 +91,16 @@ def plan_optical_budget(fx, fy, image_width, image_height, *, distance_m=4.0,
     }
 
 
+def _format_markdown(result):
+    lines = ["# Camera FOV planner", "", "| Metric | Value |", "| --- | ---: |"]
+    lines.extend(f"| `{key}` | {value:.3f} |"
+                 for key, value in result.items() if key != "flags")
+    lines.extend(["", "## Warnings", ""])
+    warnings = [f"- `{flag}`" for flag, active in result["flags"].items() if active]
+    lines.extend(warnings or ["None."])
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, metavar="PATH",
@@ -103,6 +113,8 @@ def main(argv=None):
     parser.add_argument("--exposure-ms", type=float)
     parser.add_argument("--speed", type=float, default=2.0, help="horizontal speed in m/s")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--md-out", type=Path, metavar="PATH",
+                        help="also write a UTF-8 Markdown report")
     args = parser.parse_args(argv)
     config = {}
     if args.config is not None:
@@ -123,6 +135,13 @@ def main(argv=None):
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+
+    if args.md_out is not None:
+        try:
+            args.md_out.parent.mkdir(parents=True, exist_ok=True)
+            args.md_out.write_text(_format_markdown(result), encoding="utf-8")
+        except OSError as exc:
+            parser.error(f"--md-out {args.md_out}: {exc}")
 
     if args.json:
         print(json.dumps(result, indent=2))

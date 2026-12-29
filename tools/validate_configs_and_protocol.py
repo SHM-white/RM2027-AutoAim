@@ -460,7 +460,24 @@ def self_test():
         raise ValueError(", ".join(protocol["errors"]))
 
 
-def _configs(args):
+def _md_table(headers, rows):
+    def row(values):
+        cells = (str(value).replace("\\", "\\\\").replace("|", "\\|")
+                 .replace("<", "&lt;").replace("\n", "<br>") for value in values)
+        return "| " + " | ".join(cells) + " |"
+
+    return [row(headers), row(["---"] * len(headers)), *(row(values) for values in rows)]
+
+
+def _write_markdown(parser, path, lines):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError as exc:
+        parser.error(f"--md-out {path}: {exc}")
+
+
+def _configs(args, parser):
     files = []
     for path in args.paths:
         if path.is_dir():
@@ -471,6 +488,20 @@ def _configs(args):
                      for p in paths)
     counts = {s: sum(f["status"] == s for f in files) for s in ("PASS", "WARN", "FAIL")}
     failed = counts["FAIL"] > 0 or (args.strict and counts["WARN"] > 0)
+    if args.md_out is not None:
+        lines = ["# Configuration validation", "",
+                 f"**Result** {'FAIL' if failed else 'PASS'} (strict mode {'on' if args.strict else 'off'})",
+                 "", " · ".join(f"{key}={count}" for key, count in counts.items()), ""]
+        lines.extend(_md_table(("File", "Status"),
+                               ((f["path"], f["status"]) for f in files)))
+        if any(f["issues"] for f in files):
+            lines.extend(["", "## Issues", ""])
+            lines.extend(_md_table(
+                ("File", "Level", "Code", "Key", "Message"),
+                ((f["path"], i["level"], i["code"], i["key"], i["message"])
+                 for f in files for i in f["issues"]),
+            ))
+        _write_markdown(parser, args.md_out, lines)
     if args.json:
         print(json.dumps(dict(files=files, summary=counts, strict=args.strict, failed=failed),
                          indent=2))
@@ -483,7 +514,7 @@ def _configs(args):
     return int(failed)
 
 
-def _diff(args):
+def _diff(args, parser):
     def read_fields(path):
         data, _ = parse_yaml_with_duplicates(path.read_text(encoding="utf-8"))
         return {field: value for field, _, value in _fields(data)
@@ -493,6 +524,9 @@ def _diff(args):
         base = read_fields(args.base_yaml)
         target = read_fields(args.target_yaml)
     except (OSError, ValueError, RecursionError) as exc:
+        if args.md_out is not None:
+            _write_markdown(parser, args.md_out, ["# Configuration diff", "", "    FAIL " +
+                                                  str(exc).replace("\n", "\n    ")])
         print(json.dumps({"error": str(exc)}) if args.json else f"FAIL {exc}")
         return 1
 
@@ -513,6 +547,20 @@ def _diff(args):
 
     only_in_base = sorted(base.keys() - target.keys())
     only_in_target = sorted(target.keys() - base.keys())
+    if args.md_out is not None:
+        lines = ["# Configuration diff", ""]
+        lines.extend(_md_table(("Input", "File", "Unique fields"), [
+            ("Base", args.base_yaml, ", ".join(only_in_base) or "none"),
+            ("Target", args.target_yaml, ", ".join(only_in_target) or "none"),
+        ]))
+        lines.extend(["", f"## Changed fields ({len(changed)})", ""])
+        lines.extend(_md_table(("Key", "Base", "Target"),
+                               ((i["key"], repr(i["base"]), repr(i["target"])) for i in changed)))
+        if rotation_deltas:
+            lines.extend(["", "## Rotation deltas", ""])
+            lines.extend(_md_table(("Key", "Degrees"),
+                                   ((k, f"{v:.6f}") for k, v in rotation_deltas.items())))
+        _write_markdown(parser, args.md_out, lines)
     if args.json:
         print(json.dumps(dict(only_in_base=only_in_base, only_in_target=only_in_target,
                               changed=changed, rotation_deltas=rotation_deltas), indent=2))
@@ -528,8 +576,17 @@ def _diff(args):
     return 0
 
 
-def _protocol(args):
+def _protocol(args, parser):
     report = validate_protocol(args.header, args.crc_source)
+    if args.md_out is not None:
+        lines = ["# Protocol validation", "", f"**Result** {report['status']}", "",
+                 "## Packed sizes and CRC16 checks", ""]
+        lines.extend(_md_table(("Struct", "Size (bytes)", "Status"),
+                               ((name, r["size"], r["status"]) for name, r in report["structs"].items())))
+        if report["errors"]:
+            lines.extend(["", "## Errors", ""])
+            lines.extend(_md_table(("Error",), ((error,) for error in report["errors"])))
+        _write_markdown(parser, args.md_out, lines)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -549,15 +606,16 @@ def main(argv=None):
     configs.add_argument("paths", nargs="+", type=Path)
     configs.add_argument("--strict", action="store_true", help="fail on warnings")
     configs.add_argument("--check-assets", action="store_true", help="check model paths")
-    configs.add_argument("--json", action="store_true")
     diff = commands.add_parser("diff", help="compare two YAML configurations")
     diff.add_argument("base_yaml", type=Path)
     diff.add_argument("target_yaml", type=Path)
-    diff.add_argument("--json", action="store_true")
     protocol = commands.add_parser("protocol", help="check packed sizes and CRC16")
     protocol.add_argument("--header", type=Path, default=HEADER)
     protocol.add_argument("--crc-source", type=Path, default=CRC_SOURCE)
-    protocol.add_argument("--json", action="store_true")
+    for command in (configs, diff, protocol):
+        command.add_argument("--json", action="store_true")
+        command.add_argument("--md-out", type=Path, metavar="PATH",
+                             help="also write a UTF-8 Markdown report")
     args = parser.parse_args(argv)
     if args.self_test:
         if args.command:
@@ -570,11 +628,11 @@ def main(argv=None):
         print("SELF-TEST OK")
         return 0
     if args.command == "configs":
-        return _configs(args)
+        return _configs(args, parser)
     if args.command == "diff":
-        return _diff(args)
+        return _diff(args, parser)
     if args.command == "protocol":
-        return _protocol(args)
+        return _protocol(args, parser)
     parser.error("choose configs, diff, protocol or --self-test")
 
 

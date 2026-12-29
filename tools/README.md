@@ -44,7 +44,8 @@ python3 tools/validate_configs_and_protocol.py --self-test
 - `--self-test` runs the built-in offline checks on its own.
 
 Use `-h` or `--help` for usage. Each subcommand prints text by default.
-Add `--json` to print JSON to standard output.
+Add `--json` to print JSON to standard output. With `configs`, `diff` or
+`protocol`, add `--md-out <PATH>` to also save a UTF-8 Markdown report.
 
 ### Results
 
@@ -87,6 +88,8 @@ that calibration (default 1440 × 1080). The centered pinhole model estimates
 horizontal, vertical and diagonal FOV, millimetres per pixel, the projected
 size of a front-facing 135 × 125 mm LED panel and horizontal motion blur.
 It flags panel heights below 12 px and blur above 3 px.
+Add `--md-out <PATH>` to save a UTF-8 Markdown report alongside the
+standard text or `--json` output.
 
 ```sh
 python3 tools/camera_fov_planner.py --config configs/calibration.yaml
