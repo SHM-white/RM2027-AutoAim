@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <opencv2/opencv.hpp>
 #include <thread>
@@ -99,6 +100,12 @@ int main(int argc, char * argv[])
     }
   });
 
+  std::uint32_t frame_count = 0;
+  std::uint32_t empty_detect_frames = 0;
+  std::uint32_t tracking_frames = 0;
+  std::uint32_t lost_frames = 0;
+  const auto session_start = std::chrono::steady_clock::now();
+
   while (!exiter.exit()) {
     mode = gimbal.mode();
 
@@ -116,7 +123,14 @@ int main(int argc, char * argv[])
     /// 自瞄
     if (mode.load() == io::GimbalMode::AUTO_AIM) {
       auto armors = yolo.detect(img);
+      ++frame_count;
+      if (armors.empty()) ++empty_detect_frames;
+
       auto targets = tracker.track(armors, t);
+      const auto & state = tracker.state();
+      if (state == "tracking") ++tracking_frames;
+      if (state == "lost") ++lost_frames;
+
       if (!targets.empty())
         target_queue.push(targets.front());
       else
@@ -152,6 +166,13 @@ int main(int argc, char * argv[])
   quit = true;
   if (plan_thread.joinable()) plan_thread.join();
   gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+
+  const double elapsed_seconds =
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - session_start).count();
+  const double avg_fps = elapsed_seconds > 0.0 ? frame_count / elapsed_seconds : 0.0;
+  tools::logger()->info(
+    "[StandardMPC] frames={} avg_fps={:.2f} empty_detect_frames={} tracking_frames={} lost_frames={}",
+    frame_count, avg_fps, empty_detect_frames, tracking_frames, lost_frames);
 
   return 0;
 }
