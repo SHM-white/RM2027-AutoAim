@@ -107,4 +107,11 @@
 
 **结论**　将限幅放宽至 `70` 后，两份配置下的平移叠加自旋工况均有改善，`strafe_spin` 分别提高 17.8 和 4.9 个百分点，`complex_spin` 分别提高 8.6 和 0.4 个百分点。原地自旋（`spin`）则分别下降 4.5 和 5.4 个百分点。实验 G 在 `default_bullet_speed=17.0` 下复核前，`configs/sentry_mujoco.yaml` 和 `configs/sentry.yaml` 均保留 `max_yaw_acc=35`，后续可考虑按工况自适应限幅。
 
-**CLI 观测性**　继 `src/sentry.cpp`（`8f385b1`）之后，`src/standard_mpc.cpp`（`deb707e`）和 `src/auto_aim_debug.cpp`（`554d41c`）也已支持 `--summary-json <path>`。
+**CLI 观测性**　`src/` 下 5 个实时入口均已支持 `--summary-json <path>`，包括
+`auto_aim_debug_mpc`、`src/sentry.cpp`（`8f385b1`）、`src/standard_mpc.cpp`（`deb707e`）、
+`src/auto_aim_debug.cpp`（`554d41c`）和 `src/auto_buff_debug_mpc.cpp`（`155786c`）。
+后者输出 3 个检测字段（`frames`、`avg_fps`、`empty_detect_frames`）。
+
+**固件 HIL**　实验 D、F 共运行 54 次（12 s/run），两次均复现 `mean_plate=0.587`。
+据此，`skywalker_code`（`ef90fcb`，`big_yaw_profile.hpp`）将 Hybrid MIT 的 `mit_velocity_kd` 从 `1.55f` 调至 `1.90f`，实车仍默认使用 `NativeVelocity`。
+实验 G 待在统一的 `default_bullet_speed=17.0` 下对比 `NativeVelocity` 与 Hybrid MIT（`kd=1.90`），并复核 `max_yaw_acc=35 vs 70`。
