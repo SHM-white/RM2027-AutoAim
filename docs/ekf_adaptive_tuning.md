@@ -115,3 +115,29 @@
 **固件 HIL**　实验 D、F 共运行 54 次（12 s/run），两次均复现 `mean_plate=0.587`。
 据此，`skywalker_code`（`ef90fcb`，`big_yaw_profile.hpp`）将 Hybrid MIT 的 `mit_velocity_kd` 从 `1.55f` 调至 `1.90f`，实车仍默认使用 `NativeVelocity`。
 实验 G 待在统一的 `default_bullet_speed=17.0` 下对比 `NativeVelocity` 与 Hybrid MIT（`kd=1.90`），并复核 `max_yaw_acc=35 vs 70`。
+
+### 实验 G（统一 `default_bullet_speed=17.0` 复核，共 48 次）
+
+固件由 `skywalker_code` 的 `ef90fcb`（`mit_velocity_kd=1.90f`）构建。每批在 `gimbal_real` 和 `sim2real_gap` 下各运行 6 种工况（12 s/run），全程统一使用 `default_bullet_speed=17.0`。4 批共 48 次运行均为 `ok`，`in_frame_rate=1.000`，`by_disables=0`。
+
+**后端对比**　`NativeVelocity`（`matrix-czynb2gc`）与 Hybrid MIT（`kd=1.90`，`matrix-f5nmat_l`）的结果如下。
+
+| 指标 | `NativeVelocity` | Hybrid MIT | 变化 |
+| --- | ---: | ---: | ---: |
+| `mean_plate` | 0.558 | 0.582 | +2.4 个百分点 |
+| `min_plate` | 0.304 | 0.354 | +5.0 个百分点 |
+| `mean_miss`（cm） | 8.24 | 8.01 | −0.23 |
+| `max_by_trq_rms`（N·m） | 1.38 | 1.22 | −12% |
+
+Hybrid MIT 在 12 种工况组合中有 10 种命中率提高或持平。`gimbal_real` 下的 `strafe_spin` 提升最大（0.328 → 0.457，+12.9 个百分点）。`strafe` 的 `trq_rms` 降低 49%。台架验证前，实车仍默认使用 `NativeVelocity`。
+
+**限幅复核**　将 `max_yaw_acc` 从 `35`（`matrix-ye5sxgkc`）放宽至 `70`（`matrix-69xkx66b`）后，`mean_plate` 从 0.595 降至 0.581（按实测汇总值下降 1.3 个百分点），`mean_miss` 从 8.04 cm 增至 8.31 cm（+0.27 cm）。
+
+| 命中率（`35 → 70`） | `gimbal_real` | `sim2real_gap` |
+| --- | ---: | ---: |
+| 6 种工况均值 | 0.601 → 0.583 | 0.589 → 0.579 |
+| `static` | 1.000 → 0.984 | 0.991 → 0.985 |
+| `spin` | 0.798 → 0.754 | 0.860 → 0.817 |
+| `strafe` | 0.606 → 0.523 | 0.576 → 0.523 |
+
+**结论**　统一弹速后，放宽限幅使两份配置的平均命中率均下降，`static`、`spin` 和 `strafe` 也均退化。因此，`configs/sentry_mujoco.yaml` 和 `configs/sentry.yaml` 均**保留默认值 `max_yaw_acc=35`**。
