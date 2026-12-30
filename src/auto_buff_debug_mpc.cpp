@@ -152,6 +152,8 @@ int main(int argc, char * argv[])
   std::vector<FrameSummary> frames;
   std::chrono::steady_clock::time_point first_frame_time;
   int frame_count = 0;
+  int empty_detect_frames = 0;
+  const auto session_start = std::chrono::steady_clock::now();
   while (!exiter.exit() && (max_frames == 0 || frame_count < max_frames)) {
     camera.read(img, t);
     if (img.empty()) continue;
@@ -164,6 +166,7 @@ int main(int argc, char * argv[])
     solver.set_R_gimbal2world(q);
 
     auto power_runes = detector.detect(img);
+    if (!power_runes.has_value()) ++empty_detect_frames;
 
     solver.solve(power_runes);
 
@@ -270,5 +273,11 @@ int main(int argc, char * argv[])
   }
 
   if (!export_csv_path.empty() && !export_frames_csv(export_csv_path, frames)) return 1;
+  const double elapsed_seconds =
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - session_start).count();
+  const double avg_fps = elapsed_seconds > 0.0 ? frame_count / elapsed_seconds : 0.0;
+  tools::logger()->info(
+    "[AutoBuffDebugMPC] frames={} avg_fps={:.2f} empty_detect_frames={}",
+    frame_count, avg_fps, empty_detect_frames);
   return 0;
 }
