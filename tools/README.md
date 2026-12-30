@@ -11,7 +11,7 @@
 | `ekf_tuning_audit.py` | 比较 EKF 参数或汇总配置 | `--q-pos`、`--r-meas`、`--fps`、`--compare-q-pos`、`--compare-r-meas`、`--markdown PATH`、`--strict`（仅限 `--markdown`）、`--json`、`--json-out PATH`、`--md-out PATH` |
 | `latency_budget.py` | 估算相机到舵机的延迟预算 | `--from-detect-csv FILE`、`--stages FILE`（JSON）、`--budget-ms`、`--strict`（超预算返回 1，默认行为）、`--speed`、`--omega`、`--json`、`--json-out PATH`、`--md-out PATH` |
 | `compare_detections.py` | 比对检测结果 | `--json` 在终端输出 JSON，`--json-out PATH` 另存 UTF-8 JSON 结果，`--md-out PATH` 另存 UTF-8 Markdown 摘要 |
-| `ir2onnx.py` | 检查 OpenVINO IR 或转换为 ONNX | `XML [OUT]`、`--bin`、`--inspect`、`--fq`、`--opset`、`--validate`、`--image`、`--report` |
+| `ir2onnx.py` | 检查 OpenVINO IR 或转换为 ONNX | `XML [OUT]`、`--bin`、`--inspect`、`--fq`、`--opset`、`--validate`、`--image`、`--report`、`--json-out PATH` |
 
 ## 快速运行
 

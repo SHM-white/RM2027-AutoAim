@@ -235,22 +235,31 @@ class IRModel:
     raise NotImplementedError('fold op %s' % t)
 
 
-def inspect(ir):
+def inspect(ir, return_summary=False):
   types = Counter(ir.type(lid) for lid in ir.order)
-  print('layers :', sum(types.values()))
-  print('ops    :', dict(types.most_common()))
+  layers = sum(types.values())
+  ops = dict(types.most_common())
+  print('layers :', layers)
+  print('ops    :', ops)
   unknown = set(types) - SUPPORTED_EMIT
   if unknown:
     print('!! 未支持算子:', unknown)
+  inputs = []
+  outputs = []
   params = [lid for lid in ir.order if ir.type(lid) == 'Parameter']
   for lid in params:
     a = ir.attr(lid)
-    print('input  :', a.get('element_type'), a.get('shape'))
+    element_type, shape = a.get('element_type'), a.get('shape')
+    inputs.append({'element_type': element_type, 'shape': shape})
+    print('input  :', element_type, shape)
   for lid in ir.order:
     if ir.type(lid) == 'Result':
       src = ir.src(ir.in_key(lid, 0))
-      print('output :', ir.out_dims(src[0]))
+      dims = ir.out_dims(src[0])
+      outputs.append(dims)
+      print('output :', dims)
   n_conv = 0
+  unfolded_convs = []
   bytes_total = 0
   valid = not unknown
   for lid in ir.order:
@@ -260,12 +269,21 @@ def inspect(ir):
       w = ir.const_value(wkey)
       if w is None:
         valid = False
-        print('!! Conv %s 的权重无法折叠为常量' % ir.name(lid))
+        name = ir.name(lid)
+        unfolded_convs.append(name)
+        print('!! Conv %s 的权重无法折叠为常量' % name)
       else:
         bytes_total += w.nbytes
     if ir.type(lid) == 'Const':
       bytes_total += ir.read_const(lid).nbytes
   print('conv   :', n_conv, '个，权重+常量约 %.2f MB' % (bytes_total / 1024 / 1024))
+  if return_summary:
+    return {
+      'layers': layers, 'ops': ops, 'unsupported_ops': sorted(unknown),
+      'inputs': inputs, 'outputs': outputs, 'conv_count': n_conv,
+      'unfolded_convs': unfolded_convs, 'weights_bytes': bytes_total,
+      'ok': bool(valid),
+    }
   return valid
 
 
@@ -671,6 +689,12 @@ def validate(ir, onnx_path, fq, image_path=None):
   return report
 
 
+def _write_json(path, payload):
+  os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+  with open(path, 'w', encoding='utf-8') as f:
+    f.write(json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
+
+
 def main():
   ap = argparse.ArgumentParser(
     description='检查 OpenVINO IR 模型（.xml 和 .bin），或将其转换为 ONNX。')
@@ -685,6 +709,7 @@ def main():
   ap.add_argument('--validate', action='store_true', help='转换后对比 IR/ORT/OpenCV CPU')
   ap.add_argument('--image', help='验证图片（按项目方式填充、RGB、归一化；默认固定随机输入）')
   ap.add_argument('--report', help='将验证结果写入 JSON 文件（需 --validate）')
+  ap.add_argument('--json-out', help='将检查或验证结果写入 UTF-8 JSON 文件')
   args = ap.parse_args()
   if (args.image or args.report) and not args.validate:
     ap.error('--image/--report 需要 --validate')
@@ -703,7 +728,10 @@ def main():
   except ET.ParseError as exc:
     ap.error(f'无法解析 XML 文件 {args.xml}：{exc}')
   if args.inspect or not args.out:
-    return 0 if inspect(ir) else 1
+    summary = inspect(ir, return_summary=True)
+    if args.json_out:
+      _write_json(args.json_out, summary)
+    return 0 if summary['ok'] else 1
 
   b = Builder(ir, fq=args.fq, opset=args.opset)
   model = b.build()
@@ -724,9 +752,16 @@ def main():
       os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
       with open(args.report, 'w', encoding='utf-8') as f:
         f.write(result + '\n')
+    if args.json_out:
+      _write_json(args.json_out, report)
     if not report['validation_passed']:
       print('数值对齐未通过，详见报告；ONNX 文件已导出。', file=sys.stderr)
       return 1
+  elif args.json_out:
+    _write_json(args.json_out, {
+      'out': args.out, 'nodes': len(b.nodes), 'initializers': len(b.inits),
+      'size_bytes': os.path.getsize(args.out), 'opset': args.opset, 'fq': args.fq,
+    })
   return 0
 
 
