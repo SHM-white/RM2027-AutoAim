@@ -9,10 +9,10 @@ add_library(io STATIC
     hikrobot/hikrobot.cpp    
     mindvision/mindvision.cpp  
     usbcamera/usbcamera.cpp  
+    sim_camera/sim_camera.cpp
     camera.cpp
     dm_imu/dm_imu.cpp
     gimbal/gimbal.cpp
-    nav_serial.cpp
     uds/uds_server.cpp
 )
 

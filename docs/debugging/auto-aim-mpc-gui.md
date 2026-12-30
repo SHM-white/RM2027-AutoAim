@@ -39,6 +39,20 @@ GUI 按 `q` / Esc 或终端 Ctrl+C 退出。支持窗口状态查询的后端也
 退出日志会注明按键、窗口关闭或 Ctrl+C 原因。可拖动窗口调整尺寸。
 它覆盖相机到 MPC 的自瞄链路，可显式开启云台跟随；导航与哨兵决策不在这个入口内。
 
+## OmniScope 网页调试
+
+默认启用 OmniScope 遥测（`--omniscope=false` 可关闭），发布会话曲线、detect 分段耗时、
+3D 目标/轨迹/云台方向 marker、图像流（`camera_feed` 与本地 GUI 渲染时的 `auto_aim_hud`）
+和状态日志。推荐用无头模式配合网页：
+
+```bash
+./scripts/debug/omniscope_host.sh --port 8080 --no-browser
+./build-release/auto_aim_debug_mpc configs/sentry.yaml --headless
+```
+
+网页地址 `http://127.0.0.1:8080/`，车辆名、UDP 端口和本地 `.rlog` 录制配置见
+[OmniScope 调试说明](omniscope.md)。
+
 ## 画面与轨迹
 
 - 蓝色：检测出的实际装甲板关键点及类别、颜色、置信度。

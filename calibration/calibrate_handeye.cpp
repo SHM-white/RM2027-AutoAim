@@ -2,11 +2,18 @@
 #include <yaml-cpp/yaml.h>
 
 #include <Eigen/Dense>  // 必须在opencv2/core/eigen.hpp上面
+#include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <opencv2/core/eigen.hpp>
 #include <opencv2/opencv.hpp>
+#include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 #include "calibration/chessboard.hpp"
 #include "tools/img_tools.hpp"
@@ -16,7 +23,106 @@ const std::string keys =
   "{help h usage ? |                          | 输出命令行参数说明}"
   "{config-path c  | configs/calibration.yaml | yaml配置文件路径 }"
   "{no-display     | false                    | 批量处理，不显示图片或等待按键 }"
+  "{summary-json   |                          | JSON 标定结果输出文件路径 }"
   "{@input-folder  | assets/img_with_q        | 输入文件夹路径   }";
+
+namespace
+{
+// 在 OpenCV 解析位置参数前取出 --summary-json 及其路径。
+bool parse_summary_path(int & argc, char * argv[], std::filesystem::path & path)
+{
+  constexpr std::string_view prefix = "--summary-json=";
+  int kept = 1;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg(argv[i]);
+    std::string_view value;
+    if (arg == "--summary-json") {
+      if (++i == argc || argv[i][0] == '-') {
+        fmt::print(stderr, "--summary-json requires a file path\n");
+        return false;
+      }
+      value = argv[i];
+    } else if (arg.substr(0, prefix.size()) == prefix) {
+      value = arg.substr(prefix.size());
+    } else {
+      argv[kept++] = argv[i];
+      continue;
+    }
+
+    path = value;
+    if (value.find_first_not_of(" \t\r\n\v\f") == std::string_view::npos ||
+        !path.has_filename() || path.filename() == "." || path.filename() == "..") {
+      fmt::print(stderr, "--summary-json requires a non-blank file path\n");
+      return false;
+    }
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+      fmt::print(stderr, "--summary-json path is a directory: {}\n", path.string());
+      return false;
+    }
+    if (ec && ec != std::errc::no_such_file_or_directory) {
+      fmt::print(stderr, "Invalid --summary-json path '{}': {}\n", path.string(), ec.message());
+      return false;
+    }
+  }
+  argc = kept;
+  argv[argc] = nullptr;
+  return true;
+}
+
+void write_json_string(std::ostream & out, const std::string & value)
+{
+  constexpr char hex[] = "0123456789abcdef";
+  out << '"';
+  for (char ch : value) {
+    const auto byte = static_cast<unsigned char>(ch);
+    if (byte < 0x20) {
+      out << "\\u00" << hex[byte >> 4] << hex[byte & 15];
+    } else {
+      if (ch == '"' || ch == '\\') out << '\\';
+      out << ch;
+    }
+  }
+  out << '"';
+}
+
+void write_summary(
+  const std::filesystem::path & path, const std::string & input_folder, std::size_t used_pairs,
+  const std::vector<double> & R_gimbal2imubody_data, const cv::Mat & R_camera2gimbal,
+  const cv::Mat & t_camera2gimbal)
+{
+  std::ostringstream json;
+  json.imbue(std::locale::classic());
+  json << std::setprecision(std::numeric_limits<double>::max_digits10);
+  json << "{\n  \"input_folder\": ";
+  write_json_string(json, input_folder);
+  json << ",\n  \"used_pairs\": " << used_pairs;
+
+  // 与 YAML 保持一致，按行展开矩阵，平移量单位为米。
+  const auto write_array = [&](const char * name, const cv::Mat & data) {
+    json << ",\n  \"" << name << "\": [";
+    const auto first = data.begin<double>();
+    const auto last = data.end<double>();
+    for (auto it = first; it != last; ++it) {
+      if (!std::isfinite(*it)) throw std::runtime_error(std::string("non-finite value in ") + name);
+      if (it != first) json << ", ";
+      json << *it;
+    }
+    json << ']';
+  };
+  write_array("R_gimbal2imubody", cv::Mat(R_gimbal2imubody_data));
+  write_array("R_camera2gimbal", R_camera2gimbal);
+  write_array("t_camera2gimbal", t_camera2gimbal);
+  json << "\n}\n";
+
+  if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
+  std::ofstream file;
+  file.exceptions(std::ios::failbit | std::ios::badbit);
+  file.open(path, std::ios::binary);
+  file << json.str();
+  file.close();
+}
+}  // namespace
 
 std::vector<cv::Point3f> centers_3d(const cv::Size & pattern_size, const float center_distance)
 {
@@ -141,6 +247,8 @@ void print_yaml(
 int main(int argc, char * argv[])
 {
   // 读取命令行参数
+  std::filesystem::path summary_path;
+  if (!parse_summary_path(argc, argv, summary_path)) return 1;
   cv::CommandLineParser cli(argc, argv, keys);
   if (cli.has("help")) {
     cli.printMessage();
@@ -173,4 +281,15 @@ int main(int argc, char * argv[])
 
   // 输出yaml
   print_yaml(R_gimbal2imubody_data, R_camera2gimbal, t_camera2gimbal, ypr);
+
+  if (!summary_path.empty()) {
+    try {
+      write_summary(
+        summary_path, input_folder, rvecs.size(), R_gimbal2imubody_data, R_camera2gimbal,
+        t_camera2gimbal);
+    } catch (const std::exception & e) {
+      fmt::print(stderr, "Failed to write --summary-json '{}': {}\n", summary_path.string(), e.what());
+      return 1;
+    }
+  }
 }

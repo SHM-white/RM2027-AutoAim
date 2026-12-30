@@ -4,7 +4,6 @@
 
 #include "io/uds/uds_server.hpp"
 
-#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -366,18 +365,6 @@ bool UdsServer::send_packet(uds::MsgType type, const void * payload, size_t size
 bool UdsServer::send_target(const uds::TargetState & target)
 {
   return send_packet(uds::MsgType::VisionTarget, &target, sizeof(target));
-}
-
-bool UdsServer::send_referee(uint16_t cmd_id, const uint8_t * data, size_t len)
-{
-  uds::RefereeFrame frame{};
-  frame.cmd_id = cmd_id;
-  frame.len = static_cast<uint16_t>(std::min(len, sizeof(frame.data)));
-  if (frame.len != 0) {
-    if (data == nullptr) return false;
-    std::memcpy(frame.data, data, frame.len);
-  }
-  return send_packet(uds::MsgType::VisionReferee, &frame, sizeof(frame));
 }
 
 bool UdsServer::send_status(const uds::VisionStatus & status)

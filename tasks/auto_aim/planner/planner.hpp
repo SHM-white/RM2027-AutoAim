@@ -51,14 +51,19 @@ public:
 
   Plan plan(Target target, double bullet_speed);
   Plan plan(std::optional<Target> target, double bullet_speed);
+  Plan plan(
+    std::optional<Target> target, double bullet_speed,
+    std::optional<Eigen::Vector2d> actual_gimbal_yp);
 
 private:
   double yaw_offset_;
   double pitch_offset_;
   double fire_thresh_;
+  double actual_aim_tol_rad_;
   bool auto_fire_;
   double low_speed_delay_time_, high_speed_delay_time_, decision_speed_;
   double default_bullet_speed_;
+  Eigen::Vector3d t_muzzle2gimbal_ = Eigen::Vector3d::Zero();
   bool collect_trace_;
   std::optional<PlannerTrace> trace_;
 

@@ -42,8 +42,7 @@ if(UNIX AND NOT APPLE)
   if(NOT TARGET io)
     add_library(serial_runtime_compile OBJECT
       ${VISION_SOURCE_DIR}/io/gimbal/gimbal.cpp
-      ${VISION_SOURCE_DIR}/io/dm_imu/dm_imu.cpp
-      ${VISION_SOURCE_DIR}/io/nav_serial.cpp)
+      ${VISION_SOURCE_DIR}/io/dm_imu/dm_imu.cpp)
     target_include_directories(serial_runtime_compile PRIVATE ${VISION_SOURCE_DIR})
     target_link_libraries(serial_runtime_compile PRIVATE
       serial Eigen3::Eigen yaml-cpp fmt::fmt spdlog::spdlog nlohmann_json::nlohmann_json)

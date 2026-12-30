@@ -41,6 +41,7 @@ private:
   double high_speed_delay_time_;
   double low_speed_delay_time_;
   double decision_speed_;
+  Eigen::Vector3d t_muzzle2gimbal_ = Eigen::Vector3d::Zero();
 
   AimPoint choose_aim_point(const Target & target);
 };

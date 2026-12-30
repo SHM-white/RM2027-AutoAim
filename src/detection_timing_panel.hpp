@@ -5,6 +5,9 @@
 #include <cmath>
 #include <deque>
 #include <fmt/core.h>
+#include <fstream>
+#include <iomanip>
+#include <locale>
 #include <numeric>
 #include <opencv2/opencv.hpp>
 #include <string>
@@ -16,8 +19,17 @@
 class DetectionTimingPanel
 {
 public:
-  explicit DetectionTimingPanel(bool enabled) : enabled_(enabled), visible_(enabled) {}
+  explicit DetectionTimingPanel(bool enabled, double target_fps = 100.0)
+  : enabled_(enabled), visible_(enabled)
+  {
+    set_target_fps(target_fps);
+  }
   ~DetectionTimingPanel() { close(); }
+
+  void set_target_fps(double fps)
+  {
+    target_fps_ = std::isfinite(fps) && fps > 0 ? fps : 100.0;
+  }
 
   void add(const auto_aim::DetectionTiming & timing)
   {
@@ -30,6 +42,34 @@ public:
   {
     history_.clear();
     last_draw_ = {};
+  }
+
+  bool export_csv(const std::string & path) const
+  {
+    using auto_aim::DetectStage;
+    if (history_.empty()) return false;
+    std::ofstream out(path);
+    if (!out) return false;
+    out.imbue(std::locale::classic());
+    out << "frame,model,backend,total_ms,pre_ms,forward_ms,post_ms,other_ms";
+    for (const auto name : auto_aim::detect_stage_names) out << ',' << name;
+    out << '\n';
+    for (const auto & frame : history_) {
+      const auto write_stage = [&](std::size_t i) {
+        out << ',';
+        if (frame.measured[i]) out << frame.stage_ms[i];
+      };
+      out << frame.frame << ',' << std::quoted(frame.model, '"', '"') << ','
+          << std::quoted(frame.backend, '"', '"') << ',' << frame.total_ms << ','
+          << frame.preprocessing_ms();
+      write_stage(static_cast<std::size_t>(DetectStage::forward));
+      out << ',' << frame.postprocessing_ms();
+      write_stage(static_cast<std::size_t>(DetectStage::other));
+      for (std::size_t i = 0; i < auto_aim::detect_stage_count; ++i) write_stage(i);
+      out << '\n';
+    }
+    out.close();
+    return out.good();
   }
 
   void toggle()
@@ -113,7 +153,8 @@ private:
     const auto & current = history_.back();
     cv::Mat image(760, 1120, CV_8UC3, cv::Scalar(25, 26, 33));
     const cv::Scalar accent(70, 220, 250), muted(145, 150, 165);
-    text(image, "DETECT TIMING (ms) | T show/hide | R reset statistics", 18, 29, accent, 0.65);
+    text(image, "DETECT TIMING (ms) | T show/hide | R reset statistics | E export CSV",
+         18, 29, accent, 0.65);
     text(image, current.model + " | " + current.backend, 18, 56, {225, 228, 235}, 0.55);
     text(image, fmt::format("Frame {} | raw {} -> score {} -> NMS {} -> armors {} | rolling {} frames",
       current.frame, current.raw_candidates, current.score_candidates, current.nms_candidates,
@@ -161,23 +202,34 @@ private:
     text(image, number(total.mean, true), 430, 620, accent, 0.58);
     text(image, number(total.p95, true), 544, 620, accent, 0.58);
     text(image, number(total.maximum, true), 658, 620, accent, 0.58);
+    const double fps = total.mean > 0 ? 1000.0 / total.mean : 0.0;
+    const double budget_ms = 1000.0 / target_fps_;
+    const double usage = total.mean > 0 ? total.mean / budget_ms : 0.0;
+    const cv::Scalar bar_color = usage <= 0.8 ? cv::Scalar(95, 205, 95)
+      : usage <= 1.0 ? cv::Scalar(40, 190, 250) : cv::Scalar(70, 70, 240);
+    text(image, fmt::format("Rolling FPS {:.1f} | Frame budget {:.2f} ms | {:.1f}% used",
+      fps, budget_ms, usage * 100), 18, 647, accent, 0.53);
+    cv::rectangle(image, {698, 634, 400, 14}, cv::Scalar(50, 52, 65), cv::FILLED);
+    const int used_width = cvRound(std::min(usage, 1.0) * 400);
+    if (used_width > 0) cv::rectangle(image, {698, 634, used_width, 14}, bar_color, cv::FILLED);
     text(image, fmt::format("Pre {:.3f} | forward {:.3f} | post {:.3f} | other {:.3f} ms",
       current.preprocessing_ms(), current.ms(DetectStage::forward), current.postprocessing_ms(),
-      current.ms(DetectStage::other)), 18, 654, accent, 0.53);
+      current.ms(DetectStage::other)), 18, 674, accent, 0.53);
     text(image, current.device_timing
       ? "Output time includes the device-to-host copy and host output preparation."
       : "Forward time may include transfers, synchronization, conversions and CPU fallback.",
-      18, 682, muted, 0.43);
+      18, 699, muted, 0.43);
     text(image, "-- means this stage was not executed. Stage statistics use only frames that executed that stage.",
-      18, 708, muted, 0.43);
+      18, 722, muted, 0.43);
     text(image, current.postprocess_only
       ? "Postprocess-only call: preprocessing / inference are outside this measurement."
       : "Detector timing excludes camera capture, tracking, planning and this GUI. Startup frames remain in the window.",
-      18, 734, muted, 0.43);
+      18, 745, muted, 0.43);
     return image;
   }
 
   bool enabled_ = false, visible_ = false, created_ = false;
+  double target_fps_;
   bool query_enabled_ = true, window_observed_ = false;
   const std::string window_ = "Detect timing (ms)";
   std::deque<auto_aim::DetectionTiming> history_;

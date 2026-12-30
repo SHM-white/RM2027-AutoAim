@@ -22,6 +22,12 @@ Aimer::Aimer(const std::string & config_path)
   high_speed_delay_time_ = yaml["high_speed_delay_time"].as<double>();
   low_speed_delay_time_ = yaml["low_speed_delay_time"].as<double>();
   decision_speed_ = yaml["decision_speed"].as<double>();
+  if (yaml["t_muzzle2gimbal"]) {
+    auto m = yaml["t_muzzle2gimbal"].as<std::vector<double>>();
+    if (m.size() == 3) {
+      t_muzzle2gimbal_ = Eigen::Vector3d(m[0], m[1], m[2]);
+    }
+  }
   if (yaml["left_yaw_offset"].IsDefined() && yaml["right_yaw_offset"].IsDefined()) {
     left_yaw_offset_ = yaml["left_yaw_offset"].as<double>() / 57.3;    // degree to rad
     right_yaw_offset_ = yaml["right_yaw_offset"].as<double>() / 57.3;  // degree to rad
@@ -67,7 +73,9 @@ io::Command Aimer::aim(
 
   Eigen::Vector3d xyz0 = aim_point0.xyza.head(3);
   auto d0 = std::sqrt(xyz0[0] * xyz0[0] + xyz0[1] * xyz0[1]);
-  tools::Trajectory trajectory0(bullet_speed, d0, xyz0[2]);
+  auto d0_eff = std::sqrt(std::max(0.0, d0 * d0 - t_muzzle2gimbal_.y() * t_muzzle2gimbal_.y()));
+  tools::Trajectory trajectory0(
+    bullet_speed, d0_eff, xyz0[2], t_muzzle2gimbal_.x(), t_muzzle2gimbal_.z());
   if (trajectory0.unsolvable) {
     tools::logger()->debug(
       "[Aimer] Unsolvable trajectory0: {:.2f} {:.2f} {:.2f}", bullet_speed, d0, xyz0[2]);
@@ -96,7 +104,9 @@ io::Command Aimer::aim(
     // 计算新弹道
     Eigen::Vector3d xyz = aim_point.xyza.head(3);
     double d = std::sqrt(xyz.x() * xyz.x() + xyz.y() * xyz.y());
-    current_traj = tools::Trajectory(bullet_speed, d, xyz.z());
+    double d_eff = std::sqrt(std::max(0.0, d * d - t_muzzle2gimbal_.y() * t_muzzle2gimbal_.y()));
+    current_traj = tools::Trajectory(
+      bullet_speed, d_eff, xyz.z(), t_muzzle2gimbal_.x(), t_muzzle2gimbal_.z());
 
     // 检查弹道是否可解
     if (current_traj.unsolvable) {
@@ -118,6 +128,10 @@ io::Command Aimer::aim(
   // 计算最终角度
   Eigen::Vector3d final_xyz = debug_aim_point.xyza.head(3);
   double yaw = std::atan2(final_xyz.y(), final_xyz.x()) + yaw_offset_;
+  double final_d = std::hypot(final_xyz.x(), final_xyz.y());
+  if (std::abs(t_muzzle2gimbal_.y()) > 1e-6 && final_d > std::abs(t_muzzle2gimbal_.y())) {
+    yaw -= std::asin(t_muzzle2gimbal_.y() / final_d);
+  }
   double pitch = -(current_traj.pitch + pitch_offset_);  //世界坐标系下pitch向上为负
   return {true, false, yaw, pitch};
 }

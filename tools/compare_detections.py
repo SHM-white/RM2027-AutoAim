@@ -34,12 +34,17 @@ def kpt_dist(pa, pb):
 
 
 def main():
+  from pathlib import Path
+
   ap = argparse.ArgumentParser()
   ap.add_argument('ref')
   ap.add_argument('cand')
   ap.add_argument('--iou', type=float, default=0.5, help='匹配 IoU 阈值')
   ap.add_argument('--min-match', type=float, default=0.95, help='最低匹配率')
   ap.add_argument('--max-report', type=int, default=10, help='最多打印多少条不匹配明细')
+  ap.add_argument('--md-out', type=Path, metavar='PATH', help='另存比对摘要到 Markdown 文件')
+  ap.add_argument('--json', action='store_true', help='以 JSON 输出比对结果')
+  ap.add_argument('--json-out', type=Path, metavar='PATH', help='另存比对结果为 UTF-8 JSON 文件')
   args = ap.parse_args()
 
   ref = json.load(open(args.ref))
@@ -96,24 +101,63 @@ def main():
   mean_iou = sum(ious) / len(ious) if ious else 0.0
   mean_kpt = sum(dists) / len(dists) if dists else float('nan')
 
-  print('参考帧数      : %d' % len(ref_frames))
-  print('候选帧数      : %d' % len(cand_frames))
-  print('共同帧数      : %d' % len(common))
-  print('参考目标数    : %d' % n_ref)
-  print('候选目标数    : %d' % n_cand)
-  print('匹配成功      : %d (%.1f%%)' % (matched, 100 * rate))
-  print('漏检/多余     : %d / %d' % (missed, extra))
-  print('类别不一致    : %d' % class_mismatch)
-  print('平均 IoU      : %.3f' % mean_iou)
-  print('关键点平均偏移: %.2f px' % mean_kpt)
+  lines = [
+    '参考帧数      : %d' % len(ref_frames),
+    '候选帧数      : %d' % len(cand_frames),
+    '共同帧数      : %d' % len(common),
+    '参考目标数    : %d' % n_ref,
+    '候选目标数    : %d' % n_cand,
+    '匹配成功      : %d (%.1f%%)' % (matched, 100 * rate),
+    '漏检/多余     : %d / %d' % (missed, extra),
+    '类别不一致    : %d' % class_mismatch,
+    '平均 IoU      : %.3f' % mean_iou,
+    '关键点平均偏移: %.2f px' % mean_kpt,
+  ]
 
   if details:
-    print('\n不匹配明细（最多 %d 条）:' % args.max_report)
-    for d in details:
-      print('  ' + d)
+    lines.append('\n不匹配明细（最多 %d 条）:' % args.max_report)
+    lines.extend('  ' + d for d in details)
 
   ok = rate >= args.min_match and class_mismatch == 0
-  print('\n判定: %s（匹配率阈值 %.0f%%）' % ('PASS' if ok else 'FAIL', args.min_match * 100))
+  payload = {
+    'ref_frames': len(ref_frames),
+    'cand_frames': len(cand_frames),
+    'common_frames': len(common),
+    'ref_targets': n_ref,
+    'cand_targets': n_cand,
+    'matched': matched,
+    'match_rate': rate,
+    'missed': missed,
+    'extra': extra,
+    'class_mismatch': class_mismatch,
+    'mean_iou': mean_iou,
+    'mean_kpt_px': mean_kpt if math.isfinite(mean_kpt) else None,
+    'min_match': args.min_match,
+    'iou_threshold': args.iou,
+    'ok': ok,
+    'details': details,
+  }
+  lines.append('\n判定: %s（匹配率阈值 %.0f%%）' % ('PASS' if ok else 'FAIL', args.min_match * 100))
+  report = '\n'.join(lines) + '\n'
+  if args.json:
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+  else:
+    print(report, end='')
+
+  if args.md_out is not None:
+    try:
+      args.md_out.parent.mkdir(parents=True, exist_ok=True)
+      args.md_out.write_text('```text\n' + report + '```\n', encoding='utf-8')
+    except OSError as exc:
+      ap.error('无法写入 --md-out %s: %s' % (args.md_out, exc))
+
+  if args.json_out is not None:
+    try:
+      args.json_out.parent.mkdir(parents=True, exist_ok=True)
+      args.json_out.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    except OSError as exc:
+      ap.error('无法写入 --json-out %s: %s' % (args.json_out, exc))
+
   return 0 if ok else 1
 
 

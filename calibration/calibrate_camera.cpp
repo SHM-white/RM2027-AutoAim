@@ -7,8 +7,13 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <opencv2/opencv.hpp>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "calibration/chessboard.hpp"
 
@@ -17,9 +22,39 @@ const std::string keys =
   "{config-path c  | configs/calibration.yaml | yaml配置文件路径 }"
   "{@input-folder  | assets/img_with_q        | 输入图片目录 }"
   "{display        | false                    | 逐张显示角点并等待按键，默认批处理 }"
-  "{output o       |                          | 标定结果 YAML 输出路径 }";
+  "{output o       |                          | 标定结果 YAML 输出路径 }"
+  "{summary-json   |                          | 标定摘要 JSON 输出路径 }";
 
 namespace fs = std::filesystem;
+
+// OpenCV treats a bare option as a boolean. Join separate path arguments before parsing.
+std::vector<std::string> normalize_args(int argc, char * argv[])
+{
+  std::vector<std::string> args{argv[0]};
+  bool has_summary = false;
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    const auto sep = arg.find('=');
+    const auto key = arg.substr(0, sep);
+    const bool summary = key == "--summary-json" || key == "-summary-json";
+    if (summary || key == "--output" || key == "-output" || key == "-o" || key == "--o" ||
+        key == "--config-path" || key == "-config-path" || key == "-c" || key == "--c") {
+      if (summary && has_summary)
+        throw std::runtime_error("--summary-json 只能指定一次");
+      if (summary) has_summary = true;
+      if (sep == std::string::npos) {
+        if (i + 1 >= argc || argv[i + 1][0] == '-')
+          throw std::runtime_error(fmt::format("{} 缺少路径参数", key));
+        arg += '=';
+        arg += argv[++i];
+      }
+      if (arg.find_first_not_of(" \t\r\n\f\v", key.size() + 1) == std::string::npos)
+        throw std::runtime_error(fmt::format("{} 的路径不能为空", key));
+    }
+    args.push_back(std::move(arg));
+  }
+  return args;
+}
 
 std::vector<cv::Point3f> centers_3d(const cv::Size & pattern_size, float distance)
 {
@@ -30,7 +65,7 @@ std::vector<cv::Point3f> centers_3d(const cv::Size & pattern_size, float distanc
   return points;
 }
 
-void load(
+size_t load(
   const std::string & input_folder, const std::string & config_path, cv::Size & img_size,
   std::vector<std::vector<cv::Point3f>> & obj_points,
   std::vector<std::vector<cv::Point2f>> & img_points, bool display)
@@ -100,6 +135,7 @@ void load(
   std::fflush(stdout);
   if (img_points.size() < 3)
     throw std::runtime_error("有效棋盘格照片不足 3 张，无法求解内参；请补拍完整棋盘格的不同倾斜姿态");
+  return images.size();
 }
 
 void print_yaml(
@@ -133,27 +169,96 @@ void print_yaml(
   }
 }
 
+std::string escape_json(const std::string & value)
+{
+  std::string escaped;
+  for (char ch : value) {
+    const auto byte = static_cast<unsigned char>(ch);
+    if (byte < 0x20) {
+      escaped += fmt::format("\\u{:04x}", byte);
+    } else {
+      if (ch == '"' || ch == '\\') escaped += '\\';
+      escaped += ch;
+    }
+  }
+  return escaped;
+}
+
+void write_summary(
+  const fs::path & path, const std::string & input_folder, size_t total_images, size_t valid_images,
+  const cv::Size & image_size, double mean_error, const cv::Mat & camera_matrix,
+  const cv::Mat & distort_coeffs)
+{
+  try {
+    if (!std::isfinite(mean_error))
+      throw std::runtime_error("平均重投影误差不是有限值");
+    if (!path.parent_path().empty()) fs::create_directories(path.parent_path());
+    std::ofstream file;
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    file.open(path);
+    file.imbue(std::locale::classic());
+    file << std::setprecision(std::numeric_limits<double>::max_digits10);
+    const auto write_array = [&file](const cv::Mat & values) {
+      file << '[';
+      const auto begin = values.begin<double>();
+      const auto end = values.end<double>();
+      for (auto it = begin; it != end; ++it) {
+        if (it != begin) file << ", ";
+        file << *it;
+      }
+      file << ']';
+    };
+    file << "{\n  \"input_folder\": \"" << escape_json(input_folder) << "\",\n"
+         << "  \"total_images\": " << total_images << ",\n"
+         << "  \"valid_images\": " << valid_images << ",\n"
+         << "  \"image_width\": " << image_size.width << ",\n"
+         << "  \"image_height\": " << image_size.height << ",\n"
+         << "  \"reprojection_error_px\": " << mean_error << ",\n"
+         << "  \"camera_matrix\": ";
+    write_array(camera_matrix);
+    file << ",\n  \"distort_coeffs\": ";
+    write_array(distort_coeffs);
+    file << "\n}\n";
+    file.close();
+  } catch (const std::exception & e) {
+    throw std::runtime_error(fmt::format("--summary-json 写入失败（{}）：{}", path.string(), e.what()));
+  }
+}
+
 int main(int argc, char * argv[])
 {
-  cv::CommandLineParser cli(argc, argv, keys);
-  if (cli.has("help")) {
-    cli.printMessage();
-    return 0;
-  }
-  const auto input_folder = cli.get<std::string>(0);
-  const auto config_path = cli.get<std::string>("config-path");
-  const auto display = cli.get<bool>("display");
-  const auto output_path = cli.get<std::string>("output");
-  if (!cli.check()) {
-    cli.printErrors();
-    return 1;
-  }
-
   try {
+    const auto args = normalize_args(argc, argv);
+    std::vector<const char *> parsed_args;
+    for (const auto & arg : args) parsed_args.push_back(arg.c_str());
+    cv::CommandLineParser cli(static_cast<int>(parsed_args.size()), parsed_args.data(), keys);
+    if (cli.has("help")) {
+      cli.printMessage();
+      return 0;
+    }
+    const auto input_folder = cli.get<std::string>(0);
+    const auto config_path = cli.get<std::string>("config-path");
+    const auto display = cli.get<bool>("display");
+    const auto output_path = cli.get<std::string>("output");
+    const auto summary_path = cli.get<std::string>("summary-json");
+    if (!cli.check()) {
+      cli.printErrors();
+      return 1;
+    }
+    if (!summary_path.empty()) {
+      if (fs::is_directory(summary_path))
+        throw std::runtime_error(fmt::format("--summary-json 需要文件路径，不能使用目录：{}", summary_path));
+      if (!output_path.empty() &&
+          (fs::weakly_canonical(fs::absolute(summary_path)) == fs::weakly_canonical(fs::absolute(output_path)) ||
+           (fs::exists(summary_path) && fs::exists(output_path) && fs::equivalent(summary_path, output_path))))
+        throw std::runtime_error("--summary-json 和 --output 不能指向同一文件");
+    }
+
     cv::Size image_size;
     std::vector<std::vector<cv::Point3f>> object_points;
     std::vector<std::vector<cv::Point2f>> image_points;
-    load(input_folder, config_path, image_size, object_points, image_points, display);
+    const auto total_images =
+      load(input_folder, config_path, image_size, object_points, image_points, display);
 
     fmt::print("开始内参求解（{} 张实拍照片，QR 分解，固定 k3）...\n", image_points.size());
     std::fflush(stdout);
@@ -177,10 +282,13 @@ int main(int argc, char * argv[])
       total_points += reprojected.size();
     }
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const double mean_error = error_sum / total_points;
     fmt::print("求解完成，用时 {:.1f}s；RMS {:.6f}px，平均重投影误差 {:.6f}px\n",
-      elapsed, rms, error_sum / total_points);
-    print_yaml(camera_matrix, distort_coeffs, image_size, image_points.size(), rms,
-      error_sum / total_points, output_path);
+      elapsed, rms, mean_error);
+    print_yaml(camera_matrix, distort_coeffs, image_size, image_points.size(), rms, mean_error, output_path);
+    if (!summary_path.empty())
+      write_summary(summary_path, input_folder, total_images, image_points.size(), image_size,
+        mean_error, camera_matrix, distort_coeffs);
   } catch (const std::exception & e) {
     fmt::print(stderr, "标定失败：{}\n", e.what());
     return 1;

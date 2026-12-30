@@ -5,15 +5,21 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -38,6 +44,10 @@ const std::string keys =
   "{@config-path   | configs/sentry.yaml | yaml 配置文件路径 }"
   "{enable-control | true                | 开启云台跟随，默认开启 }"
   "{detect-timing  | true                | 显示 detect 分段耗时及最近 60 帧统计 }"
+  "{export-csv     |                     | 退出时将 detect 耗时窗口导出为 CSV 的路径}"
+  "{summary-json   |                     | 退出时将跟踪统计摘要写入 JSON 文件}"
+  "{max-frames     |                     | 处理 N 帧后退出（正整数，默认不限） }"
+  "{target-fps     | 100.0               | detect 耗时面板的目标帧率（正数） }"
   "{headless       | false               | 无头模式：不创建任何窗口，终端约每秒刷新一次帧率 }"
   "{allow-unlit    | false               | 允许灯条未亮（extinguish）的装甲板参与跟踪、预测与瞄准 }"
   "{record         | false               | 保存视频与对应云台四元数到 records/（仅记录云台姿态有效的帧）}"
@@ -430,13 +440,37 @@ void draw_directions(cv::Mat & canvas, const std::optional<Eigen::Quaterniond> &
   text(canvas, control_status, 990, 986, command_color, 0.5);
 }
 
+void export_timing_csv(DetectionTimingPanel & panel, const std::string & path)
+{
+  if (path.empty()) return;
+  const auto parent = std::filesystem::path(path).parent_path();
+  std::error_code ec;
+  if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+  if (ec) {
+    tools::logger()->warn("无法创建 CSV 目录 {}：{}", parent.string(), ec.message());
+  } else if (panel.export_csv(path)) {
+    tools::logger()->info("detect 耗时已导出至 {}", path);
+  } else {
+    tools::logger()->warn("detect 耗时数据为空或写入失败：{}", path);
+  }
+}
+
 int run(const std::string & config_path, bool enable_control, bool detect_timing, bool headless,
-        bool allow_unlit, bool record, double record_fps)
+        bool allow_unlit, bool record, double record_fps, double target_fps,
+        const std::string & export_csv_path, const std::string & summary_json_path, int max_frames)
 {
   const auto yaml = YAML::LoadFile(config_path);
   const double default_speed = yaml["default_bullet_speed"].as<double>();
   if (!std::isfinite(default_speed) || default_speed < 10 || default_speed > 25)
     throw std::runtime_error("default_bullet_speed must be within 10..25 m/s");
+  const auto config_value = [&](const char * key) { return yaml[key].as<double>(-1.0); };
+  tools::logger()->info(
+    "[AutoAimDebug] config_path={} enemy_color={} ekf_v1={} ekf_v1_moving_max={} "
+    "ekf_v1_z={} ekf_accel_lead_gain={} default_bullet_speed={} score_threshold={}",
+    config_path, yaml["enemy_color"].as<std::string>("unknown"),
+    config_value("ekf_v1"), config_value("ekf_v1_moving_max"), config_value("ekf_v1_z"),
+    config_value("ekf_accel_lead_gain"), config_value("default_bullet_speed"),
+    config_value("score_threshold"));
   const Projection projection(yaml);
   tools::Exiter exiter;
   // Only the opt-in aim worker can send; no IMU forwarding or navigation callbacks.
@@ -446,6 +480,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   auto_aim::YOLO yolo(config_path, false);
   yolo.set_timing_enabled(detect_timing);
   DetectionTimingPanel timing_panel(detect_timing && !headless);
+  timing_panel.set_target_fps(target_fps);
   auto_aim::Solver solver(config_path);
   auto tracker = std::make_unique<auto_aim::Tracker>(config_path, solver);
   tracker->set_allow_unlit(allow_unlit);
@@ -463,7 +498,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     : (enable_control ? "已启用云台跟随" : "仅接收串口反馈，不发送任何控制/开火帧"));
   tools::logger()->info("弹速反馈不可用时读取配置默认值 {} m/s", default_speed);
   if (detect_timing && !headless)
-    tools::logger()->info("detect 分段计时已开启：T 显示/隐藏计时窗口，R 清除最近 60 帧统计");
+    tools::logger()->info("detect 分段计时已开启：T 显示/隐藏计时窗口，R 清除最近 60 帧统计，E 导出 CSV");
 
   const std::string window = enable_control
     ? "Auto aim (direct) - FOLLOW" : "Auto aim (direct) - RX ONLY";
@@ -478,6 +513,13 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   cv::Mat image;
   Clock::time_point image_time;
   int frame_count = 0;
+  int empty_detect_frames = 0;
+  int tracking_frames = 0;
+  int lost_frames = 0;
+  int temp_lost_entries = 0;
+  int temp_lost_recoveries = 0;
+  int full_lost_entries = 0;
+  std::string prev_state = "lost";
   int fps_frames = 0;
   auto fps_window_start = Clock::now();
   bool had_pose = false;
@@ -486,8 +528,13 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   bool window_closed = false;
   std::string exit_reason = "SIGINT / Ctrl+C";
   auto previous_frame = Clock::now();
+  const auto session_start = Clock::now();
 
   while (!exiter.exit()) {
+    if (max_frames > 0 && frame_count >= max_frames) {
+      exit_reason = "--max-frames";
+      break;
+    }
     camera.read(image, image_time);
     const auto frame_read = Clock::now();
     if (image.empty()) continue;
@@ -498,6 +545,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     const auto detection_start = Clock::now();
     const auto detections = yolo.detect(image, frame_count++);
     const auto tracking_start = Clock::now();
+    if (detections.empty()) ++empty_detect_frames;
     std::optional<auto_aim::Target> target;
     std::optional<Eigen::Quaterniond> armor_q, pipeline_q;
     if (pose_valid) {
@@ -505,6 +553,15 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
       pipeline_q = Eigen::Quaterniond(solver.R_gimbal2world());
       auto armors = detections;
       const auto targets = tracker->track(armors, image_time);
+      const auto & state = tracker->state();
+      if (state == "tracking") ++tracking_frames;
+      if (state == "lost") ++lost_frames;
+      if (state != prev_state) {
+        if (state == "temp_lost") ++temp_lost_entries;
+        if (prev_state == "temp_lost" && state == "tracking") ++temp_lost_recoveries;
+        if (state == "lost") ++full_lost_entries;
+        prev_state = state;
+      }
       if (!targets.empty()) {
         target = targets.front();
         const auto observed = std::find_if(armors.begin(), armors.end(), [&](const auto & armor) {
@@ -545,6 +602,8 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
       command_q = from_ypr(view.command.yaw, view.command.pitch);
 
     if (headless) {
+      if (!export_csv_path.empty() && detect_timing && yolo.timing().valid)
+        timing_panel.add(yolo.timing());
       ++fps_frames;
       const auto fps_now = Clock::now();
       const double elapsed = std::chrono::duration<double>(fps_now - fps_window_start).count();
@@ -671,6 +730,10 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     const int key = cv::waitKey(1);
     if (key == 't' || key == 'T') timing_panel.toggle();
     if (key == 'r' || key == 'R') timing_panel.reset();
+    if (key == 'e' || key == 'E') {
+      const auto path = fmt::format("logs/detect_timing_{}.csv", std::time(nullptr));
+      export_timing_csv(timing_panel, path);
+    }
     if (key == 'q' || key == 'Q' || key == 27) {
       exit_reason = key == 27 ? "Esc key" : "q / Q key";
       break;
@@ -705,6 +768,31 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     }
   }
   worker.stop();
+  export_timing_csv(timing_panel, export_csv_path);
+  if (!summary_json_path.empty()) {
+    const double elapsed_seconds = std::chrono::duration<double>(Clock::now() - session_start).count();
+    const double avg_fps = elapsed_seconds > 0.0 ? frame_count / elapsed_seconds : 0.0;
+    try {
+      const std::filesystem::path path(summary_json_path);
+      if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
+      const nlohmann::json summary = {
+        {"frames", frame_count},
+        {"avg_fps", avg_fps},
+        {"empty_detect_frames", empty_detect_frames},
+        {"tracking_frames", tracking_frames},
+        {"lost_frames", lost_frames},
+        {"temp_lost_entries", temp_lost_entries},
+        {"temp_lost_recoveries", temp_lost_recoveries},
+        {"full_lost_entries", full_lost_entries}};
+      std::ofstream output;
+      output.exceptions(std::ios::failbit | std::ios::badbit);
+      output.open(path);
+      output << summary.dump(2) << '\n';
+      output.close();
+    } catch (const std::exception & e) {
+      tools::logger()->warn("跟踪统计摘要写入失败 {}：{}", summary_json_path, e.what());
+    }
+  }
   timing_panel.close();
   tools::logger()->info("普通自瞄可视化正常退出：{}，已处理 {} 帧", exit_reason, frame_count);
   if (!headless && !window_closed) cv::destroyWindow(window);
@@ -714,7 +802,39 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
 
 int main(int argc, char * argv[])
 {
-  cv::CommandLineParser cli(argc, argv, keys);
+  // OpenCV expects --key=value. Also accept a separate value for these options.
+  int max_frames = 0;
+  std::vector<std::string> options(argv, argv + argc);
+  std::vector<const char *> args{argv[0]};
+  for (int i = 1; i < argc; ++i) {
+    auto & option = options[i];
+    if (option == "--max-frames" || option == "--export-csv" || option == "--summary-json") {
+      if (i + 1 == argc || options[i + 1].rfind("--", 0) == 0) {
+        if (option == "--max-frames")
+          tools::logger()->error("--max-frames 需要指定正整数 N");
+        else
+          tools::logger()->error("{} 需要指定 {} 路径", option, option == "--export-csv" ? "CSV" : "JSON");
+        return 1;
+      }
+      option += "=" + options[++i];
+    }
+    if (option.rfind("--max-frames=", 0) == 0) {
+      const auto value = option.substr(option.find('=') + 1);
+      const auto end = value.data() + value.size();
+      const auto result = std::from_chars(value.data(), end, max_frames);
+      if (result.ec != std::errc{} || result.ptr != end || max_frames <= 0) {
+        tools::logger()->error("--max-frames N 必须为正整数，当前为 '{}'", value);
+        return 1;
+      }
+    } else if ((option.rfind("--export-csv=", 0) == 0 || option.rfind("--summary-json=", 0) == 0) &&
+               option.find_first_not_of(" \t", option.find('=') + 1) == std::string::npos) {
+      const auto key = option.substr(0, option.find('='));
+      tools::logger()->error("{} 需要指定 {} 路径", key, key == "--export-csv" ? "CSV" : "JSON");
+      return 1;
+    }
+    args.push_back(option.c_str());
+  }
+  cv::CommandLineParser cli(static_cast<int>(args.size()), args.data(), keys);
   if (cli.has("help")) {
     cli.printMessage();
     return 0;
@@ -722,6 +842,9 @@ int main(int argc, char * argv[])
   const auto config_path = cli.get<std::string>(0);
   const auto enable_control = cli.get<bool>("enable-control");
   const auto detect_timing = cli.get<bool>("detect-timing");
+  const auto export_csv_path = cli.has("export-csv") ? cli.get<std::string>("export-csv") : "";
+  const auto summary_json_path = cli.has("summary-json") ? cli.get<std::string>("summary-json") : "";
+  const auto target_fps = cli.get<double>("target-fps");
   const auto headless = cli.get<bool>("headless");
   const auto allow_unlit = cli.get<bool>("allow-unlit");
   const auto record = cli.get<bool>("record");
@@ -730,12 +853,17 @@ int main(int argc, char * argv[])
     cli.printErrors();
     return 1;
   }
+  if (!std::isfinite(target_fps) || target_fps <= 0) {
+    tools::logger()->error("target-fps 必须为有限正数，当前为 {}", target_fps);
+    return 1;
+  }
   if (!std::isfinite(record_fps) || record_fps <= 0) {
     tools::logger()->error("record-fps 必须为正数，当前为 {}", record_fps);
     return 1;
   }
   try {
-    return run(config_path, enable_control, detect_timing, headless, allow_unlit, record, record_fps);
+    return run(config_path, enable_control, detect_timing, headless, allow_unlit, record,
+               record_fps, target_fps, export_csv_path, summary_json_path, max_frames);
   } catch (const std::exception & e) {
     tools::logger()->error("普通自瞄可视化退出：{}", e.what());
     return 1;
