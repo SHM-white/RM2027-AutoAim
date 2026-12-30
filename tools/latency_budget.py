@@ -155,6 +155,8 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--md-out", type=Path, metavar="PATH",
                         help="also write the Markdown report to PATH")
+    parser.add_argument("--json-out", type=Path, metavar="PATH",
+                        help="also write the JSON report to PATH")
     args = parser.parse_args(argv)
     try:
         stages = (json.loads(args.stages.read_text(encoding="utf-8"))
@@ -170,6 +172,10 @@ def main(argv=None):
             args.md_out.parent.mkdir(parents=True, exist_ok=True)
             with args.md_out.open("w", encoding="utf-8") as stream:
                 _print_markdown(result, stream)
+        if args.json_out is not None:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n",
+                                     encoding="utf-8")
     except csv.Error as exc:
         parser.error(f"{args.from_detect_csv}: malformed CSV: {exc}")
     except (OSError, ValueError, OverflowError) as exc:

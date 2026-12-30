@@ -123,6 +123,7 @@ def _markdown_summary(paths, *, strict=False):
         raise ValueError("no YAML files found")
 
     lines = ["| Filename | Status | Warnings | Errors |", "|---|---|---:|---:|"]
+    reports = []
     failed = False
     for path in sorted(files):
         try:
@@ -133,10 +134,12 @@ def _markdown_summary(paths, *, strict=False):
             status, warnings, errors = _audit_config(config)
         except (OSError, ValueError):
             status, warnings, errors = "ERROR", 0, 1
+        reports.append({"filename": path.name, "status": status,
+                        "warnings": warnings, "errors": errors})
         filename = path.name.replace("|", r"\|").replace("\n", " ")
         lines.append(f"| {filename} | {status} | {warnings} | {errors} |")
         failed |= errors > 0 or (strict and (status != "OK" or warnings > 0))
-    return "\n".join(lines) + "\n", int(failed)
+    return "\n".join(lines) + "\n", int(failed), reports
 
 
 def _markdown_profiles(result):
@@ -171,6 +174,8 @@ def main(argv=None):
                         help="summarize YAML files or directories (default: configs/)")
     parser.add_argument("--md-out", type=Path, metavar="PATH",
                         help="also write the Markdown report to PATH")
+    parser.add_argument("--json-out", type=Path, metavar="PATH",
+                        help="also write the JSON report to PATH")
     if "--markdown" in argv:
         parser.add_argument("--strict", action="store_true",
                             help="exit 1 on any warning or non-OK row")
@@ -185,7 +190,7 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         if args.markdown:
-            markdown, status = _markdown_summary(args.paths, strict=args.strict)
+            markdown, status, result = _markdown_summary(args.paths, strict=args.strict)
         else:
             base = dict(q_pos=args.q_pos, r_meas=args.r_meas, fps=args.fps)
             if args.compare_q_pos is None and args.compare_r_meas is None:
@@ -205,6 +210,13 @@ def main(argv=None):
                 args.md_out.write_text(markdown, encoding="utf-8")
             except OSError as exc:
                 parser.error(f"cannot write --md-out {args.md_out}: {exc}")
+        if args.json_out is not None:
+            try:
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n",
+                                         encoding="utf-8")
+            except OSError as exc:
+                parser.error(f"cannot write --json-out {args.json_out}: {exc}")
         if not args.markdown and args.json:
             print(json.dumps(result, indent=2, allow_nan=False))
         else:
