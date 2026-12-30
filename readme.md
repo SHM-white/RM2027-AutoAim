@@ -11,7 +11,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| `src/` | `sentry`、`standard_mpc`、`auto_aim_debug_mpc`、`auto_buff_debug_mpc` 入口 |
+| `src/` | `sentry`、`standard_mpc`、`auto_aim_debug`、`auto_aim_debug_mpc`、`auto_buff_debug_mpc` 入口 |
 | `src/archive/` | 旧步兵、无人机、旧 C 板哨兵入口，不注册编译目标 |
 | `tasks/`、`io/`、`tools/` | 算法、设备/通信、公共 C++ 工具及模型转换脚本 |
 | `tests/` | 按用途分类的有效测试，见 [测试索引](tests/README.md) |
@@ -47,6 +47,8 @@ VS Code CMake Tools 检测到 `CMakePresets.json` 时使用预设模式，不显
 `Debug (default)` 或 `Release`，然后使用对应的 Build Preset 构建。
 
 默认应用共四个：`sentry`、`standard_mpc`、`auto_aim_debug_mpc`、`auto_buff_debug_mpc`。
+这四个应用和 `auto_aim_debug` 均支持 `--summary-json <path>`，
+可将结构化运行摘要导出到指定的 JSON 文件。
 `auto_aim_debug_mpc` 是实机 GUI，可显示识别、跟踪、MPC 轨迹、原始姿态和期望姿态。
 默认允许云台跟随；`--enable-control=false` 仅接收反馈，开火位始终关闭，见
 [自瞄 MPC 可视化说明](docs/debugging/auto-aim-mpc-gui.md)。
@@ -109,6 +111,8 @@ ctest --test-dir build/contracts --output-on-failure
 
 `tools/` 提供配置与串口协议校验、相机标定检查、视场与分辨率估算、运动学敏感性分析、
 EKF 调参和延迟预算等离线工具。快速运行示例及参数说明见 [离线诊断工具](tools/README.md)。
+EKF 自适应调参及实验 A–H 的 HIL 结果汇总见 [docs/ekf_adaptive_tuning.md](docs/ekf_adaptive_tuning.md)。
+保留 `max_yaw_acc=35`，默认弹速为 `default_bullet_speed=17.0`。
 
 ## 部署与输出
 
