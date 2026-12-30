@@ -81,3 +81,30 @@
 - **前馈增益**　将 `ekf_accel_lead_gain` 从 `2.8` 降至 `0.0` 关闭前馈后，四个动态工况的 `mean_plate_rate` 从 0.479 降至 0.405。`d025_a70_g14` 的命中率为 0.439，脱靶距离为 9.25 cm。消融结果确认前馈观测器有效，保留默认增益 `2.8`。
 - **预测时延**　同步扫描 `low_speed_delay_time` 和 `high_speed_delay_time`（`0.025 / 0.055 / 0.085 s`）。时延增至 55 ms 和 85 ms 时均出现过预测，`mean_plate_rate` 分别降至 0.402 和 0.405，两项默认值均保持 `0.025 s`。
 - **CLI 观测性**　`src/sentry.cpp` 已与 `auto_aim_debug_mpc` 对齐（`8f385b1`），支持通过 `--summary-json <path>` 导出 8 项跟踪统计与状态迁移计数。`standard_mpc`、`auto_aim_debug` 和 `auto_buff_debug_mpc` 已统一启动摘要日志。
+
+### 实验 E（12 s/run 低方差复核：`max_yaw_acc = 35 vs 70`，共 24 次）
+
+采用 Hybrid MIT 后端，在 `configs/realism_gimbal_real.yaml` 和 `configs/realism_sim2real_gap.yaml` 下分别对两档限幅运行下表 6 种工况（`omega=3.0`）。24 次运行均为 `ok`，`in_frame_rate=1.000`，`by_disables=0`。
+
+**弹速说明**　两份配置在 A/B 两组中的快照均为 `default_bullet_speed=15.0`，两组可直接对比。实验结束后已恢复为 `17.0`。
+
+| `max_yaw_acc` | 批次 | `mean_plate` | `min_plate` | `mean_miss`（cm） | `max_by_trq_rms`（N·m） | `temp_lost` |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 35 | `matrix-8wuojsvy` | 0.589 | 0.328 | 8.35 | 1.21 | 198.2 |
+| 70 | `matrix-_riubmns` | 0.602 | 0.364 | 8.55 | 1.27 | 196.6 |
+| 变化 | — | +1.3 个百分点 | +3.6 个百分点 | +0.21 | +0.06 | −1.6 |
+
+各工况命中率按 `35 → 70` 列出。两表的变化量沿用实测汇总值，可能与表中舍入后的数值之差略有出入。
+
+| 工况 | `gimbal_real` | 变化（百分点） | `sim2real_gap` | 变化（百分点） |
+| --- | ---: | ---: | ---: | ---: |
+| `static` | 0.985 → 0.985 | 0.0 | 0.992 → 0.969 | −2.3 |
+| `spin` | 0.859 → 0.814 | −4.5 | 0.868 → 0.814 | −5.4 |
+| `strafe` | 0.485 → 0.516 | +3.1 | 0.598 → 0.556 | −4.2 |
+| `complex` | 0.424 → 0.364 | −6.1 | 0.402 → 0.432 | +3.0 |
+| `strafe_spin` | **0.380 → 0.558** | **+17.8** | **0.372 → 0.421** | **+4.9** |
+| `complex_spin` | **0.328 → 0.414** | **+8.6** | 0.375 → 0.379 | +0.4 |
+
+**结论**　将限幅放宽至 `70` 后，两份配置下的平移叠加自旋工况均有改善，`strafe_spin` 分别提高 17.8 和 4.9 个百分点，`complex_spin` 分别提高 8.6 和 0.4 个百分点。原地自旋（`spin`）则分别下降 4.5 和 5.4 个百分点。实验 G 在 `default_bullet_speed=17.0` 下复核前，`configs/sentry_mujoco.yaml` 和 `configs/sentry.yaml` 均保留 `max_yaw_acc=35`，后续可考虑按工况自适应限幅。
+
+**CLI 观测性**　继 `src/sentry.cpp`（`8f385b1`）之后，`src/standard_mpc.cpp`（`deb707e`）和 `src/auto_aim_debug.cpp`（`554d41c`）也已支持 `--summary-json <path>`。
