@@ -43,6 +43,8 @@ def main():
   ap.add_argument('--min-match', type=float, default=0.95, help='最低匹配率')
   ap.add_argument('--max-report', type=int, default=10, help='最多打印多少条不匹配明细')
   ap.add_argument('--md-out', type=Path, metavar='PATH', help='另存比对摘要到 Markdown 文件')
+  ap.add_argument('--json', action='store_true', help='以 JSON 输出比对结果')
+  ap.add_argument('--json-out', type=Path, metavar='PATH', help='另存比对结果为 UTF-8 JSON 文件')
   args = ap.parse_args()
 
   ref = json.load(open(args.ref))
@@ -117,9 +119,30 @@ def main():
     lines.extend('  ' + d for d in details)
 
   ok = rate >= args.min_match and class_mismatch == 0
+  payload = {
+    'ref_frames': len(ref_frames),
+    'cand_frames': len(cand_frames),
+    'common_frames': len(common),
+    'ref_targets': n_ref,
+    'cand_targets': n_cand,
+    'matched': matched,
+    'match_rate': rate,
+    'missed': missed,
+    'extra': extra,
+    'class_mismatch': class_mismatch,
+    'mean_iou': mean_iou,
+    'mean_kpt_px': mean_kpt if math.isfinite(mean_kpt) else None,
+    'min_match': args.min_match,
+    'iou_threshold': args.iou,
+    'ok': ok,
+    'details': details,
+  }
   lines.append('\n判定: %s（匹配率阈值 %.0f%%）' % ('PASS' if ok else 'FAIL', args.min_match * 100))
   report = '\n'.join(lines) + '\n'
-  print(report, end='')
+  if args.json:
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+  else:
+    print(report, end='')
 
   if args.md_out is not None:
     try:
@@ -127,6 +150,13 @@ def main():
       args.md_out.write_text('```text\n' + report + '```\n', encoding='utf-8')
     except OSError as exc:
       ap.error('无法写入 --md-out %s: %s' % (args.md_out, exc))
+
+  if args.json_out is not None:
+    try:
+      args.json_out.parent.mkdir(parents=True, exist_ok=True)
+      args.json_out.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    except OSError as exc:
+      ap.error('无法写入 --json-out %s: %s' % (args.json_out, exc))
 
   return 0 if ok else 1
 
