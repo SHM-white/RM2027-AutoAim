@@ -1,4 +1,5 @@
 ﻿#include <fmt/format.h>
+#include <nlohmann/json.hpp>
 
 #include <charconv>
 #include <chrono>
@@ -31,6 +32,7 @@ const std::string keys =
   "{@config-path   |       | yaml 配置文件路径 }"
   "{max-frames     |       | 处理 N 帧后退出（正整数，默认不限） }"
   "{export-csv     |       | 退出时将逐帧数据导出为 CSV 的路径 }"
+  "{summary-json | | 退出时将检测统计摘要写入 JSON 文件}"
   "{headless       | false | 无头模式：不绘图，不创建窗口 }";
 
 namespace
@@ -82,10 +84,13 @@ int main(int argc, char * argv[])
   std::vector<const char *> args{argv[0]};
   for (int i = 1; i < argc; ++i) {
     auto & option = options[i];
-    if (option == "--max-frames" || option == "--export-csv") {
+    if (option == "--max-frames" || option == "--export-csv" || option == "--summary-json") {
       if (i + 1 == argc || options[i + 1].rfind("--", 0) == 0) {
-        tools::logger()->error("{}", option == "--max-frames" ? "--max-frames 需要指定正整数 N"
-                                                             : "--export-csv 需要指定 CSV 路径");
+        if (option == "--max-frames") {
+          tools::logger()->error("--max-frames 需要指定正整数 N");
+        } else {
+          tools::logger()->error("{} 需要指定 {} 路径", option, option == "--export-csv" ? "CSV" : "JSON");
+        }
         return 1;
       }
       option += "=" + options[++i];
@@ -102,6 +107,10 @@ int main(int argc, char * argv[])
                option.find_first_not_of(" \t", option.find('=') + 1) == std::string::npos) {
       tools::logger()->error("--export-csv 需要指定 CSV 路径");
       return 1;
+    } else if (option.rfind("--summary-json=", 0) == 0 &&
+               option.find_first_not_of(" \t\r\n", option.find('=') + 1) == std::string::npos) {
+      tools::logger()->error("--summary-json 需要指定 JSON 路径");
+      return 1;
     }
     args.push_back(option.c_str());
   }
@@ -113,6 +122,7 @@ int main(int argc, char * argv[])
   }
 
   const auto export_csv_path = cli.has("export-csv") ? cli.get<std::string>("export-csv") : "";
+  const auto summary_json_path = cli.has("summary-json") ? cli.get<std::string>("summary-json") : "";
   const auto headless = cli.get<bool>("headless");
   if (!cli.check()) {
     cli.printErrors();
@@ -279,5 +289,20 @@ int main(int argc, char * argv[])
   tools::logger()->info(
     "[AutoBuffDebugMPC] frames={} avg_fps={:.2f} empty_detect_frames={}",
     frame_count, avg_fps, empty_detect_frames);
+  if (!summary_json_path.empty()) {
+    try {
+      const std::filesystem::path path(summary_json_path);
+      if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
+      const nlohmann::json summary = {
+        {"frames", frame_count}, {"avg_fps", avg_fps}, {"empty_detect_frames", empty_detect_frames}};
+      std::ofstream output;
+      output.exceptions(std::ios::failbit | std::ios::badbit);
+      output.open(path);
+      output << summary.dump(2) << '\n';
+      output.close();
+    } catch (const std::exception & e) {
+      tools::logger()->warn("[AutoBuffDebugMPC] 写入 JSON 摘要失败 {}：{}", summary_json_path, e.what());
+    }
+  }
   return 0;
 }
