@@ -4,13 +4,11 @@
 #include <Eigen/Geometry>
 #include <atomic>
 #include <chrono>
-#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <tuple>
 #include <optional>
-#include <vector>
 
 #include "io/reconnecting_serial.hpp"
 #include "tools/thread_safe_queue.hpp"
@@ -52,17 +50,8 @@ struct GimbalFeedback
 class Gimbal
 {
 public:
-  // 裁判系统回调函数类型：参数依次为 cmd_id, 数据指针, 数据长度
-  using RefereeCallback = std::function<void(uint16_t cmd_id, const uint8_t* data, uint16_t len)>;
-  using NavRefereeCallback = std::function<void(uint16_t cmd_id, const std::vector<uint8_t>& data)>;
-  using AfterSendGimbalData = std::function<void(void)>;
-
   Gimbal(const std::string & config_path);
   Gimbal(const std::string & config_path, const std::string & com_port_override);
-  Gimbal(
-    const std::string & config_path, AfterSendGimbalData after_send_gimbal_data,
-    RefereeCallback referee_callback, NavRefereeCallback nav_referee_callback,
-    const std::string & com_port_override = {});
 
   ~Gimbal();
 
@@ -106,12 +95,7 @@ private:
 
   bool read(uint8_t * buffer, size_t size);
   void read_thread();
-  void parse_referee_data(uint16_t cmd_id, const uint8_t* data, uint16_t len);
   void send_gimbal_data();
-
-  RefereeCallback referee_callback_;
-  NavRefereeCallback nav_referee_callback_;
-  AfterSendGimbalData after_send_gimbal_data_;
 };
 
 }  // namespace io

@@ -12,7 +12,6 @@ inline constexpr std::size_t kMaxPayload = 1024;
 
 enum class MsgType : uint16_t {
   VisionTarget = 1,
-  VisionReferee = 2,
   VisionStatus = 3,
   DecisionCommand = 16,
   DecisionTargetSelection = 17,
@@ -74,16 +73,9 @@ struct TargetState {
 };
 static_assert(sizeof(TargetState) == 64, "TargetState changed");
 
-struct RefereeFrame {
-  uint16_t cmd_id;
-  uint16_t len;
-  uint8_t data[256];
-};
-static_assert(sizeof(RefereeFrame) == 260, "RefereeFrame changed");
-
 struct VisionStatus {
   uint8_t tracking_state;
-  uint8_t game_progress;
+  uint8_t reserved0;
   uint8_t camera_ok;
   uint8_t gimbal_ok;
   uint32_t frame_count;

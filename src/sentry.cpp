@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -169,19 +168,10 @@ int main(int argc, char * argv[])
     config_value("ekf_accel_lead_gain"), config_value("default_bullet_speed"),
     config_value("score_threshold"));
 
-  std::atomic<uint8_t> game_progress{0};
-
   io::UdsServer ipc(config_path);
   ipc.start();
 
-  io::Gimbal gimbal(
-    config_path, nullptr, nullptr,
-    [&](uint16_t cmd_id, const std::vector<uint8_t> & data) {
-      ipc.send_referee(cmd_id, data.data(), static_cast<uint16_t>(data.size()));
-      if (cmd_id == 0x0001 && data.size() >= 11) {
-        game_progress.store(static_cast<uint8_t>((data[0] >> 4) & 0x0F));
-      }
-    });
+  io::Gimbal gimbal(config_path);
 
   io::Camera camera(config_path);
 
@@ -280,7 +270,6 @@ int main(int argc, char * argv[])
     if (now - last_status_send >= std::chrono::milliseconds(100)) {
       io::uds::VisionStatus status{};
       status.tracking_state = tracker_state_code(tracker.state());
-      status.game_progress = game_progress.load();
       status.camera_ok = img.empty() ? 0 : 1;
       status.gimbal_ok = gimbal.feedback().has_value() ? 1 : 0;
       status.frame_count = frame_count;
@@ -298,7 +287,6 @@ int main(int argc, char * argv[])
     json["command"] = {
       {"control", command.control}, {"shoot", command.shoot},
       {"yaw", command.yaw},         {"pitch", command.pitch}};
-    json["game_progress"] = game_progress.load();
     json["fire_enable"] = dec.fire_enable;
     plotter.plot(json);
 #endif

@@ -23,19 +23,11 @@ std::string resolve_com_port(const std::string & config_path, const std::string 
 namespace io
 {
 Gimbal::Gimbal(const std::string & config_path)
-: Gimbal(config_path, nullptr, nullptr, nullptr, {})
+: Gimbal(config_path, {})
 {}
 
 Gimbal::Gimbal(const std::string & config_path, const std::string & com_port_override)
-: Gimbal(config_path, nullptr, nullptr, nullptr, com_port_override)
-{}
-
-Gimbal::Gimbal(
-  const std::string & config_path, AfterSendGimbalData after_send_gimbal_data,
-  RefereeCallback referee_callback, NavRefereeCallback nav_referee_callback,
-  const std::string & com_port_override)
-: serial_(resolve_com_port(config_path, com_port_override), 115200, 80, "Gimbal"),
-  after_send_gimbal_data_(std::move(after_send_gimbal_data)), referee_callback_(std::move(referee_callback)), nav_referee_callback_(std::move(nav_referee_callback))
+: serial_(resolve_com_port(config_path, com_port_override), 115200, 80, "Gimbal")
 {
   // Start even when the USB cable is absent; read_thread retries it.
   serial_.ensure_open();
@@ -261,17 +253,6 @@ void Gimbal::read_thread()
     uint8_t head_byte[2];
     if (!read(head_byte, 1)) continue;
 
-#ifndef NDEBUG
-    // tools::logger()->debug("[Gimbal] Read first byte: 0x{:02X}", head_byte[0]);
-    // if (head_byte[0] == gimbal_struct_header[0]) {
-    //   tools::logger()->debug("[Gimbal] Detected potential GimbalToVision header byte.");
-    // } else if (head_byte[0] == nav_struct_header[0]) {
-    //   tools::logger()->debug("[Gimbal] Detected potential NavData header byte.");
-    // } else if (head_byte[0] == 0xA5) {
-    //   tools::logger()->debug("[Gimbal] Detected referee system packet header.");
-    // }
-#endif
-
     if (head_byte[0] == gimbal_struct_header[0]) {
       // ---- GimbalToVision packet ('A', 'B') ----
       if (!read(head_byte + 1, 1)) continue;
@@ -366,82 +347,9 @@ void Gimbal::read_thread()
         plotter.plot(data);
 #endif
       }
-    } 
-    else if (head_byte[0] == 0xA5) {
-      // ---- Referee system packet (0xA5 header) ----
-      uint8_t header[4];  // length(2), seq(1), crc8(1)
-      if (!read(header, 4)) {
-        continue;
-      }
-
-      uint16_t data_len = *reinterpret_cast<uint16_t *>(header);
-      if (data_len > 256) {
-        continue;  // 长度超限
-      }
-
-      // 校验帧头 CRC8
-      uint8_t crc_header[5] = {0xA5, header[0], header[1], header[2], header[3]};
-      if (!tools::check_crc8(crc_header, 5)) continue;
-
-      uint8_t cmd_buff[2];
-      if (!read(cmd_buff, 2)) {
-        continue;
-      }
-      uint16_t cmd_id = *reinterpret_cast<uint16_t *>(cmd_buff);
-
-      std::vector<uint8_t> data_buff(data_len);
-      if (data_len > 0) {
-        if (!read(data_buff.data(), data_len)) {
-            continue;
-        }
-      }
-
-      uint8_t tail[2];  // CRC16
-      if (!read(tail, 2)) {
-        continue;
-      }
-
-      // 验证全包 CRC16
-      std::vector<uint8_t> full_packet(1 + 4 + 2 + data_len);
-      full_packet[0] = 0xA5;
-      std::copy(header, header + 4, full_packet.begin() + 1);
-      std::copy(cmd_buff, cmd_buff + 2, full_packet.begin() + 5);
-      if (data_len > 0) {
-        std::copy(data_buff.data(), data_buff.data() + data_len, full_packet.begin() + 7);
-      }
-      uint16_t crc_calculated = tools::get_crc16(full_packet.data(), full_packet.size());
-      uint16_t crc_received = *reinterpret_cast<uint16_t *>(tail);
-      if (crc_calculated != crc_received) {
-        tools::logger()->debug("[Gimbal] Full packet CRC16 check failed for referee packet.");
-        continue;
-      }
-      parse_referee_data(cmd_id, data_buff.data(), data_len);
     }
   }
   tools::logger()->info("[Gimbal] read_thread stopped.");
-}
-
-void Gimbal::parse_referee_data(uint16_t cmd_id, const uint8_t* data, uint16_t len)
-{
-  switch (cmd_id) {
-    case 0x0201: // 机器人性能体系状态
-    case 0x0202: // 实时功率热量数据
-      if (referee_callback_) {
-        referee_callback_(cmd_id, data, len);
-      }
-      // break;
-    // case 0x0203: // 机器人位置数据
-    // case 0x0204: // 机器人增益数据
-    // case 0x0206: // 伤害状态数据
-    // case 0x0101: // 场地事件数据
-    // case 0x0102: // 补给站动作标识数据
-    default: // 默认转发给导航决策器
-      if (nav_referee_callback_) {
-        std::vector<uint8_t> data_vec(data, data + len);
-        nav_referee_callback_(cmd_id, data_vec);
-      }
-      break;
-  }
 }
 
 void Gimbal::send_gimbal_data() {
@@ -457,9 +365,6 @@ void Gimbal::send_gimbal_data() {
   }
   if (!serial_.write(reinterpret_cast<const uint8_t *>(&tx_data_gimbal),
                      sizeof(tx_data_gimbal))) return;
-  if (after_send_gimbal_data_) {
-    after_send_gimbal_data_();
-  }
 }
 
 } // namespace io

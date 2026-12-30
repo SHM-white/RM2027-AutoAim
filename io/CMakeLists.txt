@@ -13,7 +13,6 @@ add_library(io STATIC
     camera.cpp
     dm_imu/dm_imu.cpp
     gimbal/gimbal.cpp
-    nav_serial.cpp
     uds/uds_server.cpp
 )
 

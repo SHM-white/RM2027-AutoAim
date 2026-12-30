@@ -43,13 +43,13 @@ REMOTE_DIR="${positional[1]}"
   log "警告：本地缺少 assets/0708.onnx，先运行 scripts/trt/prepare_model.sh"
 
 log "目标：$TARGET:$REMOTE_DIR"
-log "同步：tasks tools io src sp_msgs calibration tests scripts assets docs CMakeLists.txt"
+log "同步：tasks tools io src calibration tests scripts assets docs CMakeLists.txt"
 
 if ! command -v rsync >/dev/null 2>&1; then
   log "本机没有 rsync，请手动执行："
   cat <<EOF
   ssh $TARGET 'mkdir -p $REMOTE_DIR'
-  scp -r $REPO_ROOT/{tasks,tools,io,src,sp_msgs,calibration,tests,scripts,configs} \\
+  scp -r $REPO_ROOT/{tasks,tools,io,src,calibration,tests,scripts,configs} \\
       $REPO_ROOT/CMakeLists.txt $REPO_ROOT/CMakePresets.json $TARGET:$REMOTE_DIR/
   scp $REPO_ROOT/assets/0708.onnx $TARGET:$REMOTE_DIR/assets/
 EOF

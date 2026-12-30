@@ -23,7 +23,6 @@ public:
   void stop();
 
   bool send_target(const uds::TargetState & target);
-  bool send_referee(uint16_t cmd_id, const uint8_t * data, size_t len);
   bool send_status(const uds::VisionStatus & status);
 
   uds::DecisionCommand command() const;
