@@ -141,3 +141,13 @@ Hybrid MIT 在 12 种工况组合中有 10 种命中率提高或持平。`gimbal
 | `strafe` | 0.606 → 0.523 | 0.576 → 0.523 |
 
 **结论**　统一弹速后，放宽限幅使两份配置的平均命中率均下降，`static`、`spin` 和 `strafe` 也均退化。因此，`configs/sentry_mujoco.yaml` 和 `configs/sentry.yaml` 均**保留默认值 `max_yaw_acc=35`**。
+
+### 实验 H 补充（机械故障预设 `tensioner_drag` + `belt_play`，24 次 @ 12 s/run）
+
+- `NativeVelocity`（`matrix-qaxqel0i`）的 `mean_plate=0.587`，`min_plate=0.326`，`max_by_trq_rms=2.02 N·m`。
+- Hybrid MIT（`kd=1.90`，`matrix-stveyfns`）的 `mean_plate=0.576`（下降 1.1 个百分点），`min_plate=0.289`，`max_by_trq_rms=2.03 N·m`。
+
+**故障对比**　从 `NativeVelocity` 切换到 Hybrid MIT 后，`tensioner_drag` 下的 `sy_delta_rms` 降低约 18%–20%，但 `mean_plate` 从 0.583 降至 0.563。
+`belt_play` 下，`mean_plate` 从 0.591 降至 0.589，`max_by_trq_rms` 从 0.93 升至 1.20 N·m。`min_plate` 从 0.341 提高至 0.395，两种平移叠加自旋工况的命中率分别提高 4.3 和 5.4 个百分点。
+
+**结论**　优先排除张紧器拖滞和皮带间隙问题。硬件台架验证通过前，实车继续使用 `NativeVelocity`，并保持 `max_yaw_acc=35`。
