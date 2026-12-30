@@ -74,3 +74,10 @@
 ## 实机时延标定
 
 先实测相机曝光与图像传输的总时延，核对固件 `vision_capture_latency_s` 已补偿的部分，再按剩余时延调整 `low_speed_delay_time` 和 `high_speed_delay_time`，避免重复补偿。
+
+## Window #6 HIL 消融验证
+
+- **加速度限幅**　扫描 `ekf_accel_lead_max_m_s2`（`2.0 / 4.0 / 5.5 / 6.0`）。放宽限幅后，脱靶距离从 10.05 cm 降至 8.98 cm，暂失次数从 126.5 降至 113.5，但 `mean_plate_rate` 从 0.414 降至 0.382，暂保留默认值 `2.0`。
+- **前馈增益**　将 `ekf_accel_lead_gain` 从 `2.8` 降至 `0.0` 关闭前馈后，四个动态工况的 `mean_plate_rate` 从 0.479 降至 0.405。`d025_a70_g14` 的命中率为 0.439，脱靶距离为 9.25 cm。消融结果确认前馈观测器有效，保留默认增益 `2.8`。
+- **预测时延**　同步扫描 `low_speed_delay_time` 和 `high_speed_delay_time`（`0.025 / 0.055 / 0.085 s`）。时延增至 55 ms 和 85 ms 时均出现过预测，`mean_plate_rate` 分别降至 0.402 和 0.405，两项默认值均保持 `0.025 s`。
+- **CLI 观测性**　`src/sentry.cpp` 已与 `auto_aim_debug_mpc` 对齐（`8f385b1`），支持通过 `--summary-json <path>` 导出 8 项跟踪统计与状态迁移计数。`standard_mpc`、`auto_aim_debug` 和 `auto_buff_debug_mpc` 已统一启动摘要日志。
