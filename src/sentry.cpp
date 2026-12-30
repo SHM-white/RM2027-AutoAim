@@ -2,6 +2,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <list>
 #include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
@@ -130,6 +132,7 @@ io::uds::TargetState make_target_state(
 
 const std::string keys =
   "{help h usage ? |                        | 输出命令行参数说明}"
+  "{summary-json | | 退出时将跟踪统计摘要写入 JSON 文件}"
   "{@config-path   | configs/sentry.yaml | 位置参数，yaml配置文件路径 }";
 
 int main(int argc, char * argv[])
@@ -137,12 +140,22 @@ int main(int argc, char * argv[])
   tools::Exiter exiter;
   tools::Plotter plotter;
 
-  cv::CommandLineParser cli(argc, argv, keys);
+  // OpenCV expects named values as --key=value. Also accept --summary-json <path>.
+  std::vector<const char *> args(argv, argv + argc);
+  std::string summary_arg;
+  const auto option = std::find(args.begin() + 1, args.end(), std::string("--summary-json"));
+  if (option != args.end() && option + 1 != args.end()) {
+    summary_arg = std::string("--summary-json=") + *(option + 1);
+    *option = summary_arg.c_str();
+    args.erase(option + 1);
+  }
+  cv::CommandLineParser cli(static_cast<int>(args.size()), args.data(), keys);
   if (cli.has("help")) {
     cli.printMessage();
     return 0;
   }
   const auto config_path = cli.get<std::string>(0);
+  const auto summary_json_path = cli.get<std::string>("summary-json");
   const auto yaml = tools::load(config_path);
   const auto enemy_color = enemy_color_from(yaml);
   const bool use_mpc_planner = yaml["use_mpc_planner"]
@@ -194,6 +207,10 @@ int main(int argc, char * argv[])
   uint32_t empty_detect_frames = 0;
   uint32_t tracking_frames = 0;
   uint32_t lost_frames = 0;
+  uint32_t temp_lost_entries = 0;
+  uint32_t temp_lost_recoveries = 0;
+  uint32_t full_lost_entries = 0;
+  std::string prev_state = "lost";
   const auto session_start = std::chrono::steady_clock::now();
 
   while (!exiter.exit()) {
@@ -212,6 +229,12 @@ int main(int argc, char * argv[])
     const bool lost = state == "lost";
     if (state == "tracking") ++tracking_frames;
     if (lost) ++lost_frames;
+    if (state != prev_state) {
+      if (state == "temp_lost") ++temp_lost_entries;
+      if (prev_state == "temp_lost" && state == "tracking") ++temp_lost_recoveries;
+      if (lost) ++full_lost_entries;
+      prev_state = state;
+    }
     if (!lost) last_seen_time = timestamp;
 
     io::Command command{false, false, 0, 0};
@@ -289,5 +312,27 @@ int main(int argc, char * argv[])
     frame_count, avg_fps, empty_detect_frames, tracking_frames, lost_frames);
 
   ipc.stop();
+  if (!summary_json_path.empty()) {
+    try {
+      const std::filesystem::path path(summary_json_path);
+      if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
+      const nlohmann::json summary = {
+        {"frames", frame_count},
+        {"avg_fps", avg_fps},
+        {"empty_detect_frames", empty_detect_frames},
+        {"tracking_frames", tracking_frames},
+        {"lost_frames", lost_frames},
+        {"temp_lost_entries", temp_lost_entries},
+        {"temp_lost_recoveries", temp_lost_recoveries},
+        {"full_lost_entries", full_lost_entries}};
+      std::ofstream output;
+      output.exceptions(std::ios::failbit | std::ios::badbit);
+      output.open(path);
+      output << summary.dump(2) << '\n';
+      output.close();
+    } catch (const std::exception & e) {
+      tools::logger()->warn("[Sentry] Failed to write summary JSON '{}': {}", summary_json_path, e.what());
+    }
+  }
   return 0;
 }
