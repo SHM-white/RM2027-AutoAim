@@ -115,6 +115,8 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--md-out", type=Path, metavar="PATH",
                         help="also write a UTF-8 Markdown report")
+    parser.add_argument("--json-out", type=Path, metavar="PATH",
+                        help="also write a UTF-8 JSON report")
     args = parser.parse_args(argv)
     config = {}
     if args.config is not None:
@@ -142,6 +144,13 @@ def main(argv=None):
             args.md_out.write_text(_format_markdown(result), encoding="utf-8")
         except OSError as exc:
             parser.error(f"--md-out {args.md_out}: {exc}")
+
+    if args.json_out is not None:
+        try:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            parser.error(f"--json-out {args.json_out}: {exc}")
 
     if args.json:
         print(json.dumps(result, indent=2))

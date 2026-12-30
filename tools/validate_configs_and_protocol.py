@@ -477,6 +477,14 @@ def _write_markdown(parser, path, lines):
         parser.error(f"--md-out {path}: {exc}")
 
 
+def _write_json(parser, path, payload):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        parser.error(f"--json-out {path}: {exc}")
+
+
 def _configs(args, parser):
     files = []
     for path in args.paths:
@@ -502,9 +510,11 @@ def _configs(args, parser):
                  for f in files for i in f["issues"]),
             ))
         _write_markdown(parser, args.md_out, lines)
+    payload = dict(files=files, summary=counts, strict=args.strict, failed=failed)
+    if args.json_out is not None:
+        _write_json(parser, args.json_out, payload)
     if args.json:
-        print(json.dumps(dict(files=files, summary=counts, strict=args.strict, failed=failed),
-                         indent=2))
+        print(json.dumps(payload, indent=2))
     else:
         for report in files:
             print(report["status"], report["path"])
@@ -527,7 +537,10 @@ def _diff(args, parser):
         if args.md_out is not None:
             _write_markdown(parser, args.md_out, ["# Configuration diff", "", "    FAIL " +
                                                   str(exc).replace("\n", "\n    ")])
-        print(json.dumps({"error": str(exc)}) if args.json else f"FAIL {exc}")
+        payload = {"error": str(exc)}
+        if args.json_out is not None:
+            _write_json(parser, args.json_out, payload)
+        print(json.dumps(payload) if args.json else f"FAIL {exc}")
         return 1
 
     changed = []
@@ -561,9 +574,12 @@ def _diff(args, parser):
             lines.extend(_md_table(("Key", "Degrees"),
                                    ((k, f"{v:.6f}") for k, v in rotation_deltas.items())))
         _write_markdown(parser, args.md_out, lines)
+    payload = dict(only_in_base=only_in_base, only_in_target=only_in_target,
+                   changed=changed, rotation_deltas=rotation_deltas)
+    if args.json_out is not None:
+        _write_json(parser, args.json_out, payload)
     if args.json:
-        print(json.dumps(dict(only_in_base=only_in_base, only_in_target=only_in_target,
-                              changed=changed, rotation_deltas=rotation_deltas), indent=2))
+        print(json.dumps(payload, indent=2))
     else:
         print("Only in base:", ", ".join(only_in_base) or "none")
         print("Only in target:", ", ".join(only_in_target) or "none")
@@ -587,6 +603,8 @@ def _protocol(args, parser):
             lines.extend(["", "## Errors", ""])
             lines.extend(_md_table(("Error",), ((error,) for error in report["errors"])))
         _write_markdown(parser, args.md_out, lines)
+    if args.json_out is not None:
+        _write_json(parser, args.json_out, report)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -616,6 +634,8 @@ def main(argv=None):
         command.add_argument("--json", action="store_true")
         command.add_argument("--md-out", type=Path, metavar="PATH",
                              help="also write a UTF-8 Markdown report")
+        command.add_argument("--json-out", type=Path, metavar="PATH",
+                             help="also write a UTF-8 JSON report")
     args = parser.parse_args(argv)
     if args.self_test:
         if args.command:

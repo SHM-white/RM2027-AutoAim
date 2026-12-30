@@ -165,6 +165,8 @@ def main(argv=None):
                         help="exit with status 1 if any calibration reports warnings")
     parser.add_argument("--md-out", type=Path, metavar="PATH",
                         help="also write the Markdown report to PATH")
+    parser.add_argument("--json-out", type=Path, metavar="PATH",
+                        help="also write the JSON report to PATH")
     args = parser.parse_args(argv)
     base = None
     reports = []
@@ -188,6 +190,12 @@ def main(argv=None):
             args.md_out.write_text(markdown, encoding="utf-8")
         except OSError as exc:
             parser.error(f"cannot write --md-out {args.md_out}: {exc}")
+    if args.json_out is not None:
+        try:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json.dumps(reports, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        except OSError as exc:
+            parser.error(f"cannot write --json-out {args.json_out}: {exc}")
     if args.json:
         print(json.dumps(reports, indent=2, allow_nan=False))
     else:
