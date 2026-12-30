@@ -56,7 +56,8 @@ python3 tools/validate_configs_and_protocol.py --self-test
 
 Use `-h` or `--help` for usage. Each subcommand prints text by default.
 Add `--json` to print JSON to standard output. With `configs`, `diff` or
-`protocol`, add `--md-out <PATH>` to also save a UTF-8 Markdown report.
+`protocol`, use `--md-out <PATH>` for a UTF-8 Markdown report or `--json-out <PATH>`
+for a UTF-8 JSON file, with or without `--json`.
 
 ### Results
 
@@ -77,8 +78,8 @@ python3 -m unittest tools/test_validate_configs_and_protocol.py
 `tools/calibration_audit.py` checks camera intrinsics, Brown–Conrady projection
 with four or five coefficients, both SO(3) rotations and the translation vector.
 Run from the repository root with one or more complete calibration files.
-Add `--md-out <PATH>` to save a UTF-8 Markdown report while keeping text or
-JSON on stdout.
+Use `--md-out <PATH>` for a UTF-8 Markdown report or `--json-out <PATH>` for a
+UTF-8 JSON file while keeping text or `--json` output on stdout.
 
 ```sh
 python3 tools/calibration_audit.py configs/demo.yaml configs/mvs.yaml
@@ -101,8 +102,8 @@ that calibration (default 1440 × 1080). The centered pinhole model estimates
 horizontal, vertical and diagonal FOV, millimetres per pixel, the projected
 size of a front-facing 135 × 125 mm LED panel and horizontal motion blur.
 It flags panel heights below 12 px and blur above 3 px.
-Add `--md-out <PATH>` to save a UTF-8 Markdown report alongside the
-standard text or `--json` output.
+Use `--md-out <PATH>` for a UTF-8 Markdown report or `--json-out <PATH>` for a
+UTF-8 JSON file alongside the standard text or `--json` output.
 
 ```sh
 python3 tools/camera_fov_planner.py --config configs/calibration.yaml
@@ -117,8 +118,9 @@ Distance is in metres and relative speed is in metres per second.
 
 `tools/kinematic_sensitivity.py` uses the Python standard library to sample
 trajectories with RK4 (1 ms steps) and solve for the lower arc to an LED panel.
-Run from the repository root. Add `--json` for machine-readable output or use
-`--md-out <PATH>` with either output format to also save the Markdown report.
+Run from the repository root. With or without `--json` on stdout, use
+`--md-out <PATH>` to save a Markdown report or `--json-out <PATH>` to save a
+UTF-8 JSON file.
 
 ```sh
 python3 tools/kinematic_sensitivity.py --distance 4 --height 0.5 --speed 8 --drag 0.2
@@ -146,8 +148,9 @@ steady-state gain, time constant and frames to 95% settling for a scalar
 random walk. Supply process variance per frame, measurement variance and
 frame rate. Use either comparison flag or both. Omitted comparison values
 stay at baseline. Add `--json` for JSON output in place of Markdown.
-Use `--md-out <PATH>` with scalar profiles or `--markdown` YAML summaries
-to save a UTF-8 Markdown report without changing stdout.
+For scalar profiles or `--markdown` YAML summaries, use `--md-out <PATH>` for a
+UTF-8 Markdown report or `--json-out <PATH>` for a UTF-8 JSON file without
+changing stdout.
 
 ```sh
 python3 tools/ekf_tuning_audit.py --q-pos 0.01 --r-meas 1 --fps 50 --compare-q-pos 0.04 --compare-r-meas 0.5
@@ -182,7 +185,8 @@ python3 -m unittest tools/test_latency_budget.py
 
 Supply `--stages` as a path to a JSON array of objects with `name`, `p50_ms`
 and `p95_ms`. Speed is in m/s and angular rate is in degrees/s. Use
-`--md-out <PATH>` to also save the Markdown report in UTF-8, creating missing
+`--md-out <PATH>` for a UTF-8 Markdown report or `--json-out <PATH>` for a
+UTF-8 JSON file, creating missing
 parent directories. Stdout still uses Markdown by default or JSON with `--json`.
 `--strict` makes the default behavior explicit. After writing all requested reports,
 the command exits with status 1 if the p95 total exceeds `--budget-ms` (default 35 ms)
