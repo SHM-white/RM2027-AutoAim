@@ -29,6 +29,17 @@ Gimbal::Gimbal(const std::string & config_path)
 Gimbal::Gimbal(const std::string & config_path, const std::string & com_port_override)
 : serial_(resolve_com_port(config_path, com_port_override), 115200, 80, "Gimbal")
 {
+  const auto yaml = tools::load(config_path);
+  if (yaml["gimbal_rx_delay_ms"]) {
+    const double delay_ms = yaml["gimbal_rx_delay_ms"].as<double>();
+    if (std::isfinite(delay_ms)) {
+      imu_rx_delay_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::duration<double, std::milli>(delay_ms));
+      if (std::abs(delay_ms) > 1e-6) {
+        tools::logger()->info("[Gimbal] IMU pose timestamp compensation: {:.2f} ms", delay_ms);
+      }
+    }
+  }
   // Start even when the USB cable is absent; read_thread retries it.
   serial_.ensure_open();
   thread_ = std::thread(&Gimbal::read_thread, this);
@@ -299,7 +310,7 @@ void Gimbal::read_thread()
       
       // Validate quaternion
       if (std::abs(w * w + x * x + y * y + z * z - 1) < 1e-2) {
-          queue_.push({{w, x, y, z}, t});
+          queue_.push({{w, x, y, z}, t - imu_rx_delay_});
       } else {
           tools::logger()->warn("[CBoardUART] Invalid quaternion received");
       }

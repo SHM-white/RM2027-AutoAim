@@ -9,6 +9,61 @@
 
 namespace auto_aim
 {
+namespace
+{
+constexpr int kStateSize = 13;
+constexpr int kAx = 11;
+constexpr int kAy = 12;
+
+bool uses_singer(ArmorName name)
+{
+  return name != ArmorName::outpost && name != ArmorName::base;
+}
+
+// Q = 2 * alpha * sigma_a2 * integral(g g^T), g = [f_pa, f_va, exp(-alpha*t)].
+Eigen::Matrix3d singer_noise(
+  double dt, double alpha, double sigma_a2, double e, double f_pa, double f_va)
+{
+  const double u = alpha * dt;
+  const double half_loss = -0.5 * std::expm1(-2.0 * u);
+  double pp, pa, vv;
+  if (u < 0.1) {
+    // 展开闭式中的指数项，直接从非零的三阶、五阶项累加，避免相消。
+    double term3 = 1.0 / 6.0;    // (-u)^(n-3) / n!
+    double term5 = 1.0 / 120.0;  // (-u)^(n-5) / n!
+    pp = pa = vv = 0.0;
+    for (int n = 3; n <= 12; ++n) {
+      const double power = 1 << (n - 1);
+      vv += (power - 2) * term3;
+      pa += (power - n) * term3;
+      term3 *= -u / (n + 1);
+      if (n >= 5) {
+        pp += (power - 2 * n) * term5;
+        term5 *= -u / (n + 1);
+      }
+    }
+    const double dt3 = dt * dt * dt;
+    vv *= dt3;
+    pa *= dt3;
+    pp *= dt3 * dt * dt;
+  } else {
+    const double alpha3 = alpha * alpha * alpha;
+    vv = (u + 2.0 * std::expm1(-u) + half_loss) / alpha3;
+    pa = (half_loss - u * e) / alpha3;
+    pp = (u * (1.0 - u + u * u / 3.0) - 2.0 * u * e + half_loss) /
+         (alpha3 * alpha * alpha);
+  }
+
+  const double pv = 0.5 * f_pa * f_pa;
+  const double va = 0.5 * f_va * f_va;
+  Eigen::Matrix3d Q;
+  Q << pp, pv, pa,
+       pv, vv, va,
+       pa, va, half_loss / alpha;
+  return (2.0 * alpha * sigma_a2) * Q;
+}
+}  // namespace
+
 Target::Target(
   const Armor & armor, std::chrono::steady_clock::time_point t, double radius, int armor_num,
   Eigen::VectorXd P0_dig, const EkfParams & ekf_params)
@@ -34,12 +89,14 @@ Target::Target(
   auto center_y = xyz[1] + r * std::sin(ypr[0]);
   auto center_z = xyz[2];
 
-  // x vx y vy z vz a w r l h
+  // x vx y vy z vz a w r l h ax ay
   // a: angle
   // w: angular velocity
   // l: r2 - r1
   // h: z2 - z1
-  Eigen::VectorXd x0{{center_x, 0, center_y, 0, center_z, 0, ypr[0], 0, r, 0, 0}};  //初始化预测量
+  Eigen::VectorXd x0{{center_x, 0, center_y, 0, center_z, 0, ypr[0], 0, r, 0, 0, 0, 0}};
+  P0_dig.conservativeResize(kStateSize);
+  P0_dig.tail<2>().setConstant(uses_singer(name) ? std::max(0.0, ekf_params_.p0_accel) : 0.0);
   Eigen::MatrixXd P0 = P0_dig.asDiagonal();
 
   // 防止夹角求和出现异常值
@@ -55,10 +112,19 @@ Target::Target(
   ekf_.window_size = ekf_params_.nis_window;
 }
 
-Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
+Target::Target(double x, double vyaw, double radius, double h)
+: name(ArmorName::three),
+  jumped(false),
+  last_id(0),
+  armor_num_(4),
+  switch_count_(0),
+  update_count_(0),
+  is_switch_(false),
+  is_converged_(false)
 {
-  Eigen::VectorXd x0{{x, 0, 0, 0, 0, 0, 0, vyaw, radius, 0, h}};
-  Eigen::VectorXd P0_dig{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+  Eigen::VectorXd x0{{x, 0, 0, 0, 0, 0, 0, vyaw, radius, 0, h, 0, 0}};
+  Eigen::VectorXd P0_dig = Eigen::VectorXd::Zero(kStateSize);
+  P0_dig.tail<2>().setConstant(ekf_params_.p0_accel);
   Eigen::MatrixXd P0 = P0_dig.asDiagonal();
 
   // 防止夹角求和出现异常值
@@ -81,87 +147,69 @@ void Target::predict(std::chrono::steady_clock::time_point t, bool apply_accel_l
   t_ = t;
 }
 
-void Target::predict(double dt, bool apply_accel_lead)
+void Target::predict(double dt, bool /*apply_accel_lead*/)
 {
-  // 状态转移矩阵
-  // clang-format off
-  Eigen::MatrixXd F{
-    {1, dt,  0,  0,  0,  0,  0,  0,  0,  0,  0},
-    {0,  1,  0,  0,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  1, dt,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  0,  1,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  1, dt,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  0,  1,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  1, dt,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  1,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  1,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1}
-  };
-  // clang-format on
+  if (!std::isfinite(dt) || dt == 0.0) return;
 
-  // Piecewise White Noise Model
-  // https://github.com/rlabbe/Kalman-and-Bayesian-Filters-in-Python/blob/master/07-Kalman-Filter-Math.ipynb
+  Eigen::MatrixXd F = Eigen::MatrixXd::Identity(kStateSize, kStateSize);
+  Eigen::MatrixXd Q = Eigen::MatrixXd::Zero(kStateSize, kStateSize);
+  for (int p : {0, 2, 4, 6}) F(p, p + 1) = dt;
+
   const bool is_outpost = name == ArmorName::outpost;
-  const double v1 = is_outpost ? ekf_params_.outpost_v1 : ekf_params_.v1;
-  const double v1_z =
-    is_outpost ? std::min(ekf_params_.outpost_v1, ekf_params_.v1_z) : ekf_params_.v1_z;
-  const double v2 = is_outpost ? ekf_params_.outpost_v2 : ekf_params_.v2;
-  auto a = dt * dt * dt * dt / 4;
-  auto b = dt * dt * dt / 2;
-  auto c = dt * dt;
-
   const double horiz_speed = std::hypot(ekf_.x[1], ekf_.x[3]);
   if (dt > 0.0 && std::isfinite(horiz_speed)) {
     const double tau = (horiz_speed > motion_speed_ema_) ? 0.15 : 1.5;
-    const double alpha = 1.0 - std::exp(-dt / tau);
-    motion_speed_ema_ += alpha * (horiz_speed - motion_speed_ema_);
+    motion_speed_ema_ += (1.0 - std::exp(-dt / tau)) * (horiz_speed - motion_speed_ema_);
   }
 
-  double v1_xy = v1;
-  double blend = 0.0;
-  if (!is_outpost && ekf_params_.v1_speed_full > ekf_params_.v1_speed_deadband) {
-    blend = std::clamp(
-      (motion_speed_ema_ - ekf_params_.v1_speed_deadband) /
-        (ekf_params_.v1_speed_full - ekf_params_.v1_speed_deadband),
-      0.0, 1.0);
-    if (ekf_params_.v1_moving_max > ekf_params_.v1) {
-      v1_xy = ekf_params_.v1 + blend * (ekf_params_.v1_moving_max - ekf_params_.v1);
+  // Z 和角度保持独立的分段白噪声模型，反向采样不注入过程噪声。
+  const Eigen::Vector2d g(0.5 * dt * dt, dt);
+  const Eigen::Matrix2d cv_noise = g * g.transpose();
+  if (dt > 0.0) {
+    Q.block<2, 2>(4, 4) = ekf_params_.v1_z * cv_noise;
+    Q.block<2, 2>(6, 6) = (is_outpost ? ekf_params_.outpost_v2 : ekf_params_.v2) * cv_noise;
+  }
+
+  if (uses_singer(name)) {
+    // 反向只做有界匀加速外推，不对阻尼取逆。
+    double e = 1.0, f_pa = 0.5 * dt * dt, f_va = dt;
+    Eigen::Matrix3d axis_noise = Eigen::Matrix3d::Zero();
+    last_v1_xy_ = std::max(0.0, ekf_params_.singer_sigma_a2);
+    if (dt > 0.0) {
+      const double alpha = 1.0 / std::max(1e-6, ekf_params_.singer_tau_s);
+      const double u = alpha * dt;
+      if (u < 1e-3) {
+        e = 1.0 - u + u * u / 2.0 - u * u * u / 6.0;
+        f_pa = dt * dt * (0.5 - u / 6.0 + u * u / 24.0);
+        f_va = dt * (1.0 - u / 2.0 + u * u / 6.0);
+      } else {
+        e = std::exp(-u);
+        f_pa = (std::expm1(-u) + u) / (alpha * alpha);
+        f_va = -std::expm1(-u) / alpha;
+      }
+      axis_noise = singer_noise(dt, alpha, last_v1_xy_, e, f_pa, f_va);
+    }
+
+    for (int axis = 0; axis < 2; ++axis) {
+      const int p = 2 * axis;
+      const int a = axis == 0 ? kAx : kAy;
+      F(p, a) = f_pa;
+      F(p + 1, a) = f_va;
+      F(a, a) = e;
+      const int idx[] = {p, p + 1, a};
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) Q(idx[i], idx[j]) = axis_noise(i, j);
+    }
+  } else {
+    // 前哨站和基地沿用 CV，ax、ay 的初始方差与过程噪声均为零。
+    last_v1_xy_ = is_outpost ? ekf_params_.outpost_v1 : ekf_params_.v1;
+    if (dt > 0.0) {
+      for (int p : {0, 2}) Q.block<2, 2>(p, p) = last_v1_xy_ * cv_noise;
     }
   }
-  last_v1_xy_ = v1_xy;
 
-  // 预测过程噪声偏差的方差
-  // clang-format off
-  Eigen::MatrixXd Q{
-    {a * v1_xy, b * v1_xy,         0,         0,      0,      0,      0,      0, 0, 0, 0},
-    {b * v1_xy, c * v1_xy,         0,         0,      0,      0,      0,      0, 0, 0, 0},
-    {        0,         0, a * v1_xy, b * v1_xy,      0,      0,      0,      0, 0, 0, 0},
-    {        0,         0, b * v1_xy, c * v1_xy,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, a * v1_z, b * v1_z,  0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, b * v1_z, c * v1_z,  0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0, a * v2, b * v2, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0, b * v2, c * v2, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0}
-  };
-  // clang-format on
-
-  // 防止夹角求和出现异常值
   auto f = [&](const Eigen::VectorXd & x) -> Eigen::VectorXd {
     Eigen::VectorXd x_prior = F * x;
-    if (apply_accel_lead && !is_outpost && ekf_params_.accel_lead_gain > 0.0 && blend > 0.0 &&
-        std::isfinite(dt) && std::abs(dt) <= 0.6) {
-      const double a_scale = ekf_params_.accel_lead_gain * blend;
-      const double ax = a_scale * accel_xy_ema_.x();
-      const double ay = a_scale * accel_xy_ema_.y();
-      const double half_dt2 = 0.5 * dt * dt;
-      x_prior[0] += half_dt2 * ax;
-      x_prior[1] += dt * ax;
-      x_prior[2] += half_dt2 * ay;
-      x_prior[3] += dt * ay;
-    }
     x_prior[6] = tools::limit_rad(x_prior[6]);
     return x_prior;
   };
@@ -194,7 +242,7 @@ void Target::update(const Armor & armor)
     });
 
   // 取前3个distance最小的装甲板
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < std::min(3, armor_num_); i++) {
     const auto & xyza = xyza_i_list[i].first;
     Eigen::Vector3d ypd = tools::xyz2ypd(xyza.head(3));
     auto angle_error = std::abs(tools::limit_rad(armor.ypr_in_world[0] - xyza[3])) +
@@ -221,28 +269,10 @@ void Target::update(const Armor & armor)
 
   update_ypda(armor, id);
 
-  const Eigen::Vector2d vel_xy(ekf_.x[1], ekf_.x[3]);
-  if (vel_xy.allFinite()) {
-    if (has_prev_vel_ && last_accel_t_ != std::chrono::steady_clock::time_point{}) {
-      const double dt_obs = tools::delta_time(t_, last_accel_t_);
-      if (!is_switch_ && dt_obs > 0.002 && dt_obs < 0.25) {
-        const Eigen::Vector2d a_raw = (vel_xy - prev_vel_xy_) / dt_obs;
-        const double max_a = std::max(0.0, ekf_params_.accel_lead_max_m_s2);
-        const Eigen::Vector2d a_clamped(
-          std::clamp(a_raw.x(), -max_a, max_a),
-          std::clamp(a_raw.y(), -max_a, max_a));
-        const double tau_a = std::max(0.02, ekf_params_.accel_lead_tau_s);
-        const double alpha_a = 1.0 - std::exp(-dt_obs / tau_a);
-        accel_xy_ema_ += alpha_a * (a_clamped - accel_xy_ema_);
-      } else if (is_switch_) {
-        accel_xy_ema_ *= 0.5;
-      } else if (dt_obs >= 0.25) {
-        accel_xy_ema_.setZero();
-      }
-    }
-    prev_vel_xy_ = vel_xy;
-    last_accel_t_ = t_;
-    has_prev_vel_ = true;
+  const double max_a = uses_singer(name) ? std::max(0.0, ekf_params_.accel_lead_max_m_s2) : 0.0;
+  for (int a : {kAx, kAy}) {
+    ekf_.x[a] = std::clamp(ekf_.x[a], -max_a, max_a);
+    if (is_switch_) ekf_.x[a] *= 0.5;
   }
 }
 
@@ -295,7 +325,7 @@ double Target::motion_speed_ema() const { return motion_speed_ema_; }
 
 double Target::effective_v1_xy() const { return last_v1_xy_; }
 
-Eigen::Vector2d Target::accel_xy_ema() const { return accel_xy_ema_; }
+Eigen::Vector2d Target::accel_xy_ema() const { return Eigen::Vector2d(ekf_.x[kAx], ekf_.x[kAy]); }
 
 std::vector<Eigen::Vector4d> Target::armor_xyza_list() const
 {
@@ -366,10 +396,10 @@ Eigen::MatrixXd Target::h_jacobian(const Eigen::VectorXd & x, int id) const
 
   // clang-format off
   Eigen::MatrixXd H_armor_xyza{
-    {1, 0, 0, 0, 0, 0, dx_da, 0, dx_dr, dx_dl,     0},
-    {0, 0, 1, 0, 0, 0, dy_da, 0, dy_dr, dy_dl,     0},
-    {0, 0, 0, 0, 1, 0,     0, 0,     0,     0, dz_dh},
-    {0, 0, 0, 0, 0, 0,     1, 0,     0,     0,     0}
+    {1, 0, 0, 0, 0, 0, dx_da, 0, dx_dr, dx_dl,     0, 0, 0},
+    {0, 0, 1, 0, 0, 0, dy_da, 0, dy_dr, dy_dl,     0, 0, 0},
+    {0, 0, 0, 0, 1, 0,     0, 0,     0,     0, dz_dh, 0, 0},
+    {0, 0, 0, 0, 0, 0,     1, 0,     0,     0,     0, 0, 0}
   };
   // clang-format on
 

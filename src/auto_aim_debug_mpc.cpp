@@ -204,8 +204,10 @@ private:
       output.control_status = "TX STOP: feedback missing / stale";
     else if (feedback->mode != io::GimbalMode::AUTO_AIM)
       output.control_status = "TX STOP: board mode is not AUTO_AIM";
-    else if (feedback->generation != input.generation || !current_input)
-      output.control_status = "TX STOP: source changed / reconnected";
+    else if (feedback->generation != input.generation)
+      output.control_status = "TX STOP: serial reconnected";
+    else if (!current_input)
+      output.control_status = "TX STOP: target epoch changed";
     else if (!input.pose_valid || input.t == Clock::time_point{} || now - input.t > 250ms)
       output.control_status = "TX STOP: image / pose missing or stale";
     else if (!input.target || !input.tracking_ready)
@@ -1253,6 +1255,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
   int fps_frames = 0;
   auto fps_window_start = Clock::now();
   bool had_pose = false;
+  int invalid_pose_streak = 0;
   std::string exit_reason = "SIGINT / Ctrl+C";
   auto previous_frame = Clock::now();
   double smoothed_fps = 0.0;
@@ -1278,6 +1281,7 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
     std::optional<Eigen::Quaterniond> armor_q;
     std::list<auto_aim::Armor> armors;
     if (pose_valid) {
+      invalid_pose_streak = 0;
       solver.set_R_gimbal2world(*image_q);
       armors = detections;
       // An untouched detector result has no tracker pose to reuse.
@@ -1293,11 +1297,23 @@ int run(const std::string & config_path, bool enable_control, bool detect_timing
           armor_q = from_ypr(ypr[0], ypr[1], ypr[2]);
         }
       }
-    } else if (had_pose) {
-      tracker = std::make_unique<auto_aim::Tracker>(config_path, solver);
-      tracker->set_allow_unlit(allow_unlit);
+      had_pose = true;
+    } else {
+      ++invalid_pose_streak;
+      if (invalid_pose_streak == 1 && had_pose) {
+        tools::logger()->warn(
+          "[AutoAim GUI] Pose invalid gap (image_q={} feedback={})",
+          image_q.has_value(), feedback.has_value());
+      }
+      if (had_pose && invalid_pose_streak >= 10) {
+        tools::logger()->warn(
+          "[AutoAim GUI] Reset tracker after {} consecutive invalid-pose frames",
+          invalid_pose_streak);
+        tracker = std::make_unique<auto_aim::Tracker>(config_path, solver);
+        tracker->set_allow_unlit(allow_unlit);
+        had_pose = false;
+      }
     }
-    had_pose = pose_valid;
     const double board_speed = feedback ? feedback->state.bullet_speed : 0;
     const bool use_default = !std::isfinite(board_speed) || board_speed < 10 || board_speed > 25;
     const double speed = use_default ? default_speed : board_speed;

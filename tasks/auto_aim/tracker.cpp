@@ -81,7 +81,12 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   normal_temp_lost_count_ = max_temp_lost_count_;
 
   ekf_params_.v1 = read_ekf_double(yaml, "ekf_v1", ekf_params_.v1);
-  ekf_params_.v1_z = read_ekf_double(yaml, "ekf_v1_z", ekf_params_.v1);
+  ekf_params_.v1_z = read_ekf_double(yaml, "ekf_v1_z", ekf_params_.v1_z);
+  ekf_params_.singer_tau_s =
+    read_ekf_double(yaml, "ekf_singer_tau_s", ekf_params_.singer_tau_s);
+  ekf_params_.singer_sigma_a2 =
+    read_ekf_double(yaml, "ekf_singer_sigma_a2", ekf_params_.singer_sigma_a2);
+  ekf_params_.p0_accel = read_ekf_double(yaml, "ekf_p0_accel", ekf_params_.p0_accel);
   ekf_params_.v1_moving_max = read_ekf_double(yaml, "ekf_v1_moving_max", ekf_params_.v1);
   ekf_params_.v1_speed_deadband =
     read_ekf_double(yaml, "ekf_v1_speed_deadband", ekf_params_.v1_speed_deadband);
@@ -176,17 +181,20 @@ std::list<Target> Tracker::track(
 
   // 发散检测
   if (state_ != "lost" && target_.diverged()) {
-    tools::logger()->debug("[Tracker] Target diverged!");
+    tools::logger()->info(
+      "[Tracker] Reset to lost: diverged (r={:.3f}, l={:.3f})",
+      target_.ekf_x()[8], target_.ekf_x()[9]);
     state_ = "lost";
     return {};
   }
 
   // 收敛效果检测：
-  if (
-    std::accumulate(
-      target_.ekf().recent_nis_failures.begin(), target_.ekf().recent_nis_failures.end(), 0) >=
-    (nis_bad_rate_ * target_.ekf().window_size)) {
-    tools::logger()->debug("[Target] Bad Converge Found!");
+  const int nis_fails = std::accumulate(
+    target_.ekf().recent_nis_failures.begin(), target_.ekf().recent_nis_failures.end(), 0);
+  if (nis_fails >= (nis_bad_rate_ * target_.ekf().window_size)) {
+    tools::logger()->info(
+      "[Tracker] Reset to lost: nis_bad_rate ({}/{}, last_nis={:.2f})",
+      nis_fails, target_.ekf().window_size, target_.ekf().last_nis);
     state_ = "lost";
     return {};
   }
@@ -286,15 +294,21 @@ void Tracker::state_machine(bool found)
 
     state_ = "detecting";
     detect_count_ = 1;
+    detect_miss_count_ = 0;
   }
 
   else if (state_ == "detecting") {
     if (found) {
       detect_count_++;
+      detect_miss_count_ = 0;
       if (detect_count_ >= min_detect_count_) state_ = "tracking";
     } else {
-      detect_count_ = 0;
-      state_ = "lost";
+      detect_miss_count_++;
+      if (detect_miss_count_ > 2) {
+        detect_count_ = 0;
+        detect_miss_count_ = 0;
+        state_ = "lost";
+      }
     }
   }
 
@@ -325,7 +339,12 @@ void Tracker::state_machine(bool found)
       else
         max_temp_lost_count_ = normal_temp_lost_count_;
 
-      if (temp_lost_count_ > max_temp_lost_count_) state_ = "lost";
+      if (temp_lost_count_ > max_temp_lost_count_) {
+        tools::logger()->info(
+          "[Tracker] Reset to lost: temp_lost_timeout (count={}/{})",
+          temp_lost_count_, max_temp_lost_count_);
+        state_ = "lost";
+      }
     }
   }
 }

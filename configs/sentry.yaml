@@ -60,19 +60,24 @@ max_rectangular_error: 25
 
 #####-----tracker参数-----#####
 min_detect_count: 5
-max_temp_lost_count: 15
+max_temp_lost_count: 24
 outpost_max_temp_lost_count: 75
 
 #####-----EKF参数-----#####
-# 过程噪声（分段白噪声模型）：线性加速度/角加速度方差
+# 水平 Singer 模型：相关时间 (s)、稳态和初始加速度方差 (m²/s⁴)
+ekf_singer_tau_s: 0.55
+ekf_singer_sigma_a2: 3.8
+ekf_p0_accel: 4.0
+ekf_accel_lead_max_m_s2: 2.5
+# 旧水平参数保留兼容，Singer 不叠加速度分段噪声或额外前馈。
 ekf_v1: 4.0
-ekf_v1_moving_max: 80.0
-ekf_v1_speed_deadband: 0.35
-ekf_v1_speed_full: 0.80
-ekf_v1_z: 0.25
-ekf_accel_lead_gain: 2.8
+ekf_v1_moving_max: 45.0
+ekf_v1_speed_deadband: 0.25
+ekf_v1_speed_full: 0.70
+ekf_accel_lead_gain: 1.2
 ekf_accel_lead_tau_s: 0.16
-ekf_accel_lead_max_m_s2: 2.0
+# 竖直、角度和前哨站的独立过程噪声
+ekf_v1_z: 0.25
 ekf_v2: 144.0
 ekf_outpost_v1: 10.0
 ekf_outpost_v2: 0.1
@@ -87,7 +92,7 @@ ekf_r_distance_base: 0.25
 # 旋转时装甲板切换和朝向测量有 ±20deg 级尖刺，保持原较保守权重
 ekf_r_armor_yaw_log_coeff: 0.005
 ekf_r_armor_yaw_base: 0.09
-# 初始协方差 P0 对角线（11 维：x vx y vy z vz a w r l h）
+# P0 前 11 维：x vx y vy z vz a w r l h。ax、ay 追加 ekf_p0_accel（前哨站和基地为零）。
 # 普通目标初始速度标准差为水平 2 m/s、竖直 0.5 m/s，半径、半径差、高度差分别为 2、1、2 cm。
 ekf_p0_normal: [1, 4, 1, 4, 1, 0.25, 0.4, 100, 0.0004, 0.0001, 0.0004]
 ekf_p0_balance: [1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1]
@@ -139,6 +144,7 @@ t_muzzle2gimbal: [0.0, 0.0, 0.0]
 com_port: "/dev/serial/by-id/usb-Zephyr_Project_SkyWalker_Vision_313336353233510B001A0012-if00"
 nav_com_port: "/dev/ttyUSB1"
 ipc_socket_path: "/tmp/rm_sentry/vision.sock"
+gimbal_rx_delay_ms: 0.0  # 相机-IMU 时间对齐偏置(ms)，正值表示 IMU 上行滞后于图像时刻；静态靶手甩云台调平 CMD
 yaw_kp: 0
 yaw_kd: 0
 pitch_kp: 0
@@ -148,9 +154,10 @@ pitch_kd: 0
 # MPC 弹速反馈无效时读取此值，m/s；沿用原规划器的 22 m/s。
 default_bullet_speed: 15.0
 fire_thresh: 0.0035
-max_yaw_acc: 35
+actual_aim_tol_rad: 0.045
+max_yaw_acc: 60
 Q_yaw: [9e6, 0]
-R_yaw: [1]
+R_yaw: [4]
 max_pitch_acc: 20
 Q_pitch: [9e6, 0]
 R_pitch: [1]

@@ -38,6 +38,7 @@ private:
   int min_detect_count_;
   int max_temp_lost_count_;
   int detect_count_;
+  int detect_miss_count_ = 0;
   int temp_lost_count_;
   int outpost_max_temp_lost_count_;
   int normal_temp_lost_count_;

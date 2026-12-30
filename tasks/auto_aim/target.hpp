@@ -16,14 +16,18 @@ namespace auto_aim
 
 struct EkfParams
 {
-  double v1 = 100.0;                 // 普通目标线性加速度方差
-  double v1_z = 1.0;                 // 竖直方向线性加速度方差（地面机器人近似平面运动）
-  double v1_moving_max = 100.0;        // 平移机动目标水平加速度方差上限
-  double v1_speed_deadband = 0.25;     // 低于该水平速度 (m/s) 保持基线 ekf_v1
-  double v1_speed_full = 0.70;         // 高于该水平速度 (m/s) 达到 v1_moving_max
-  double accel_lead_gain = 0.0;       // 水平加速度前馈系数（0=关闭，推荐 0.8~1.5）
-  double accel_lead_tau_s = 0.12;     // 水平加速度低通时间常数 (s)
-  double accel_lead_max_m_s2 = 3.5;   // 水平加速度限幅 (m/s^2)
+  double v1 = 100.0;                 // 基地 CV 模型线性加速度方差
+  double v1_z = 0.25;                // 独立的竖直方向加速度方差
+  // 兼容旧配置，Singer 模型不使用速度分段或额外的加速度前馈。
+  double v1_moving_max = 100.0;
+  double v1_speed_deadband = 0.25;
+  double v1_speed_full = 0.70;
+  double accel_lead_gain = 0.0;
+  double accel_lead_tau_s = 0.12;
+  double accel_lead_max_m_s2 = 2.5;   // 水平加速度各轴限幅 (m/s^2)
+  double singer_tau_s = 0.55;         // 加速度相关时间 (s)
+  double singer_sigma_a2 = 2.5;       // 稳态加速度方差 (m^2/s^4)
+  double p0_accel = 4.0;             // ax、ay 初始方差
   double v2 = 400.0;                 // 普通目标角加速度方差
   double outpost_v1 = 10.0;          // 前哨站线性加速度方差
   double outpost_v2 = 0.1;           // 前哨站角加速度方差
@@ -53,6 +57,7 @@ public:
     Eigen::VectorXd P0_dig, const EkfParams & ekf_params = EkfParams{});
   Target(double x, double vyaw, double radius, double h);
 
+  // 保留旧参数，跟踪与规划始终使用相同的状态转移。
   void predict(std::chrono::steady_clock::time_point t, bool apply_accel_lead = true);
   void predict(double dt, bool apply_accel_lead = true);
   void update(const Armor & armor);
@@ -83,10 +88,6 @@ private:
   EkfParams ekf_params_;
   double motion_speed_ema_ = 0.0;
   double last_v1_xy_ = 0.0;
-  Eigen::Vector2d prev_vel_xy_ = Eigen::Vector2d::Zero();
-  Eigen::Vector2d accel_xy_ema_ = Eigen::Vector2d::Zero();
-  std::chrono::steady_clock::time_point last_accel_t_{};
-  bool has_prev_vel_ = false;
   std::chrono::steady_clock::time_point t_;
 
   void update_ypda(const Armor & armor, int id);  // yaw pitch distance angle

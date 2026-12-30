@@ -253,26 +253,33 @@ Trajectory Planner::get_trajectory(
 {
   Trajectory traj;
 
-  target.predict(-DT * (HALF_HORIZON + 1));
-  auto yaw_pitch_last = aim(target, bullet_speed);
-
-  target.predict(DT);  // [0] = -HALF_HORIZON * DT -> [HHALF_HORIZON] = 0
-  auto yaw_pitch = aim(target, bullet_speed);
-  Eigen::Vector4d current_aim = debug_xyza;
+  // 从同一中心状态分别向前、向后采样，两端各留一个点用于中心差分。
+  std::array<Eigen::Vector2d, HORIZON + 2> samples;
+  auto sample = [&](const Target & state, int i) {
+    samples[i + 1] = aim(state, bullet_speed);
+    if (aim_points && i >= 0 && i < HORIZON) (*aim_points)[i] = debug_xyza;
+  };
+  sample(target, HALF_HORIZON);
+  auto past = target;
+  for (int i = HALF_HORIZON - 1; i >= -1; --i) {
+    past.predict(-DT);
+    sample(past, i);
+  }
+  for (int i = HALF_HORIZON + 1; i <= HORIZON; ++i) {
+    target.predict(DT);
+    sample(target, i);
+  }
 
   for (int i = 0; i < HORIZON; i++) {
-    if (aim_points) (*aim_points)[i] = current_aim;
-    target.predict(DT);
-    auto yaw_pitch_next = aim(target, bullet_speed);
-    current_aim = debug_xyza;
+    const auto & yaw_pitch_last = samples[i];
+    const auto & yaw_pitch = samples[i + 1];
+    const auto & yaw_pitch_next = samples[i + 2];
 
     auto yaw_vel = tools::limit_rad(yaw_pitch_next(0) - yaw_pitch_last(0)) / (2 * DT);
     auto pitch_vel = (yaw_pitch_next(1) - yaw_pitch_last(1)) / (2 * DT);
 
     traj.col(i) << tools::limit_rad(yaw_pitch(0) - yaw0), yaw_vel, yaw_pitch(1), pitch_vel;
 
-    yaw_pitch_last = yaw_pitch;
-    yaw_pitch = yaw_pitch_next;
   }
 
   return traj;
